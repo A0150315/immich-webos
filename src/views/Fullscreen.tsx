@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useState, useRef, useCallback } from 'preac
 import { Asset } from '../api/assets';
 import { loadThumb } from '../api/media';
 import { getPreview, peekPreview, pinPreview, prefetchPreviews } from '../api/previewCache';
-import { videoStreamUrl, originalStreamUrl, getAssetLocation, trashAsset } from '../api/client';
+import { videoStreamUrl, originalStreamUrl, getAssetLocation, getAssetDetails, AssetDetails, trashAsset, setAssetFavorite, ApiError } from '../api/client';
 import { Key, isBack, dirFromKey } from '../nav/keys';
 import { Icon } from '../components/Icon';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -14,7 +14,7 @@ import {
   getOverlayHidden,
   getAllowDelete,
 } from '../settings';
-import { useI18n } from '../i18n';
+import { useI18n, formatDate } from '../i18n';
 
 interface Props {
   assets: Asset[];
@@ -25,6 +25,7 @@ interface Props {
   // called when within 5 of the last loaded asset, so the grid can prefetch the next bucket
   onNearEnd?: () => void;
   onAssetDeleted?: (id: string) => void;
+  onAssetFavoriteChange?: (id: string, isFavorite: boolean) => void;
 }
 
 type Quality = 'transcoded' | 'original';
@@ -59,12 +60,25 @@ function clampPan(x: number, y: number, z: number): { x: number; y: number } {
 //
 // On-screen buttons are clickable with the LG magic-remote pointer; the d-pad
 // keeps fixed media semantics rather than moving focus between buttons.
-export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAssetDeleted }: Props) {
+export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAssetDeleted, onAssetFavoriteChange }: Props) {
   const { t } = useI18n();
   const [deletedIds, setDeletedIds] = useState<Set<string>>(() => new Set());
   const assets = assetsProp.filter((a) => !deletedIds.has(a.id));
   const allowDelete = getAllowDelete();
   const [i, setI] = useState(index);
+  const assetsRef = useRef(assets);
+  assetsRef.current = assets;
+  const iRef = useRef(i);
+  iRef.current = i;
+  const [favoriteOverrides, setFavoriteOverrides] = useState<Record<string, boolean>>({});
+  const favoriteOverridesRef = useRef(favoriteOverrides);
+  favoriteOverridesRef.current = favoriteOverrides;
+  const favInFlightRef = useRef<Set<string>>(new Set());
+  const [infoOpen, setInfoOpen] = useState(false);
+  const infoOpenRef = useRef(false);
+  infoOpenRef.current = infoOpen;
+  const [details, setDetails] = useState<AssetDetails | null>(null);
+  const [detailsLoading, setDetailsLoading] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Asset | null>(null);
   const deleteTargetRef = useRef<Asset | null>(null);
   deleteTargetRef.current = deleteTarget;
@@ -176,6 +190,30 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
     toastTimer.current = window.setTimeout(() => setToast(null), 2400);
   }, []);
 
+  const toggleFavorite = useCallback(async () => {
+    const target = assetsRef.current[iRef.current];
+    if (!target || favInFlightRef.current.has(target.id)) return;
+    const prev = favoriteOverridesRef.current[target.id] ?? !!target.isFavorite;
+    const next = !prev;
+    favInFlightRef.current.add(target.id);
+    setFavoriteOverrides((m) => ({ ...m, [target.id]: next }));
+    onAssetFavoriteChange?.(target.id, next);
+    flashToast(t(next ? 'player.addedToFavorites' : 'player.removedFromFavorites'));
+    try {
+      await setAssetFavorite(target.id, next);
+    } catch (e) {
+      setFavoriteOverrides((m) => ({ ...m, [target.id]: prev }));
+      onAssetFavoriteChange?.(target.id, prev);
+      flashToast(
+        e instanceof ApiError && e.status === 403
+          ? t('player.favoriteForbidden')
+          : t('player.favoriteError'),
+      );
+    } finally {
+      favInFlightRef.current.delete(target.id);
+    }
+  }, [flashToast, onAssetFavoriteChange, t]);
+
   // fire onNearEnd when within 5 of the end so the grid prefetches the next bucket
   useEffect(() => {
     if (!onNearEnd) return;
@@ -234,6 +272,27 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
       .catch(() => {});
     return () => { alive = false; };
   }, [asset?.id]);
+
+  // ---- EXIF / asset details drawer ----
+  useEffect(() => {
+    if (!infoOpen || !asset) return;
+    let alive = true;
+    setDetails(null);
+    setDetailsLoading(true);
+    getAssetDetails(asset.id)
+      .then((d) => {
+        if (alive) setDetails(d);
+      })
+      .catch(() => {
+        if (alive) setDetails(null);
+      })
+      .finally(() => {
+        if (alive) setDetailsLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [infoOpen, asset?.id]);
 
   // ---- photo loading (preview JPEG, via previewCache) ----
   // Layout effect so a cached, already-decoded preview is set before the first
@@ -451,7 +510,26 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
 
       if (isBack(code)) {
         e.preventDefault();
+        if (infoOpenRef.current) {
+          setInfoOpen(false);
+          return;
+        }
         onClose(i);
+        return;
+      }
+
+      if (code === Key.Info || (code === 73 && !e.ctrlKey && !e.metaKey && !e.altKey)) {
+        e.preventDefault();
+        setInfoOpen((v) => !v);
+        return;
+      }
+
+      if (
+        (code === Key.Yellow || (code === 70 && !e.ctrlKey && !e.metaKey && !e.altKey)) &&
+        zoomRef.current === 1
+      ) {
+        e.preventDefault();
+        void toggleFavorite();
         return;
       }
 
@@ -527,9 +605,11 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isVideo, paused, go, seek, togglePlay, poke, onClose, livePhotoId, toggleLivePlay]);
+  }, [isVideo, paused, go, seek, togglePlay, poke, onClose, livePhotoId, toggleLivePlay, allowDelete, toggleFavorite]);
 
   if (!asset) return null;
+
+  const isCurFavorite = favoriteOverrides[asset.id] ?? !!asset.isFavorite;
 
   const videoSrc = quality === 'original' ? originalStreamUrl(asset.id) : videoStreamUrl(asset.id);
   const pct = progress.dur > 0 ? (progress.cur / progress.dur) * 100 : 0;
@@ -728,6 +808,25 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
                 <span>{quality === 'original' ? t('quality.original') : t('quality.transcoded')}</span>
               </button>
             )}
+            <button
+              class={'fs-btn round' + (infoOpen ? ' active' : '')}
+              onClick={() => setInfoOpen((v) => !v)}
+              title={t('viewer.info')}
+              aria-label={t('viewer.info')}
+              aria-pressed={infoOpen}
+            >
+              <Icon name="info" size={24} />
+            </button>
+            {zoom === 1 && (
+              <button
+                class={'fs-btn round fs-btn--fav' + (isCurFavorite ? ' favorited' : '')}
+                onClick={() => void toggleFavorite()}
+                title={isCurFavorite ? t('player.removeFromFavorites') : t('player.addToFavorites')}
+                aria-label={isCurFavorite ? t('player.removeFromFavorites') : t('player.addToFavorites')}
+              >
+                <Icon name={isCurFavorite ? 'favoriteFilled' : 'favorite'} size={24} />
+              </button>
+            )}
             {allowDelete && zoom === 1 && (
               <button
                 class="fs-btn round fs-btn--danger"
@@ -782,6 +881,16 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
           </div>
         )}
       </div>
+      {infoOpen && (
+        <InfoDrawer
+          asset={asset}
+          details={details}
+          loading={detailsLoading}
+          fallbackLocation={location}
+          isVideo={isVideo}
+          onClose={() => setInfoOpen(false)}
+        />
+      )}
       {toast && <div class="toast">{toast}</div>}
       {deleteTarget && (
         <ConfirmDialog
@@ -830,4 +939,130 @@ function fmt(s: number): string {
   const m = Math.floor(s / 60);
   const sec = Math.floor(s % 60);
   return `${m}:${String(sec).padStart(2, '0')}`;
+}
+
+function formatCamera(make?: string, model?: string): string {
+  const mk = make?.trim() ?? '';
+  const md = model?.trim() ?? '';
+  if (mk && md) {
+    return md.toLowerCase().startsWith(mk.toLowerCase()) ? md : `${mk} ${md}`;
+  }
+  return mk || md;
+}
+
+function formatBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function InfoDrawer({
+  asset,
+  details,
+  loading,
+  fallbackLocation,
+  isVideo,
+  onClose,
+}: {
+  asset: Asset;
+  details: AssetDetails | null;
+  loading: boolean;
+  fallbackLocation: string | null;
+  isVideo: boolean;
+  onClose: () => void;
+}) {
+  const { t } = useI18n();
+
+  const fileName = details?.fileName || asset.originalFileName || '';
+  const dateIso = details?.dateTime || asset.createdAt;
+  const dateStr = dateIso
+    ? formatDate(dateIso, {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : '';
+
+  const locParts = details
+    ? ([details.location.city, details.location.state, details.location.country].filter(Boolean) as string[])
+    : [];
+  const locDeduped = locParts.filter((p, idx) => p !== locParts[idx - 1]);
+  const locationStr = locDeduped.length ? locDeduped.join(', ') : fallbackLocation || '';
+
+  const ownerStr =
+    details && (details.hasPartners || details.isOwn === false)
+      ? details.isOwn
+        ? t('viewer.ownerYou')
+        : details.ownerName || ''
+      : '';
+
+  const cameraName = formatCamera(details?.make, details?.model);
+  const exposureParts: string[] = [];
+  if (details?.focalLength != null && details.focalLength > 0) {
+    exposureParts.push(`${Math.round(details.focalLength * 10) / 10}mm`);
+  }
+  if (details?.fNumber != null && details.fNumber > 0) {
+    exposureParts.push(`f/${Number(details.fNumber.toFixed(2))}`);
+  }
+  if (details?.exposureTime) {
+    const exp = details.exposureTime.trim();
+    if (exp) exposureParts.push(exp.endsWith('s') ? exp : `${exp}s`);
+  }
+  if (details?.iso != null && details.iso > 0) {
+    exposureParts.push(`ISO ${details.iso}`);
+  }
+  const cameraSummary = [cameraName, ...exposureParts].filter(Boolean).join(' · ');
+  const lensStr =
+    details?.lensModel && details.lensModel.trim() !== cameraName ? details.lensModel.trim() : '';
+
+  const dimsStr =
+    details?.width && details?.height && details.width > 0 && details.height > 0
+      ? `${details.width} × ${details.height}`
+      : '';
+  const sizeStr = formatBytes(details?.fileSizeInByte);
+  const fileMetaStr = [dimsStr, sizeStr].filter(Boolean).join(' · ');
+
+  const hasAny = !!(fileName || dateStr || locationStr || ownerStr || cameraSummary || lensStr || fileMetaStr);
+
+  return (
+    <aside
+      class={'fs-info' + (isVideo ? ' fs-info--video' : '')}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div class="fs-info-head">
+        <div class="fs-info-title">
+          <Icon name="info" size={20} />
+          <span>{t('viewer.info')}</span>
+        </div>
+        <button
+          class="fs-info-close"
+          onClick={onClose}
+          title={t('viewer.infoClose')}
+          aria-label={t('viewer.infoClose')}
+        >
+          <Icon name="close" size={18} />
+        </button>
+      </div>
+      {loading && !details ? (
+        <div class="fs-info-muted">{t('viewer.infoLoading')}</div>
+      ) : !hasAny ? (
+        <div class="fs-info-muted">{t('viewer.infoEmpty')}</div>
+      ) : (
+        <div class="fs-info-rows">
+          {fileName && <div class="fs-info-primary">{fileName}</div>}
+          {dateStr && <div class="fs-info-row">{dateStr}</div>}
+          {locationStr && <div class="fs-info-row">{locationStr}</div>}
+          {ownerStr && <div class="fs-info-row fs-info-owner">{ownerStr}</div>}
+          {cameraSummary && <div class="fs-info-row">{cameraSummary}</div>}
+          {lensStr && <div class="fs-info-sub">{lensStr}</div>}
+          {fileMetaStr && <div class="fs-info-sub">{fileMetaStr}</div>}
+        </div>
+      )}
+    </aside>
+  );
 }

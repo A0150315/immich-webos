@@ -17,7 +17,9 @@ export const Key = {
   Rewind: 412,
   FastForward: 417,
   Red: 403,
+  Yellow: 405,
   Delete: 46,
+  Info: 457,
 } as const;
 
 export type Direction = 'left' | 'up' | 'right' | 'down';

@@ -71,6 +71,7 @@ export function Home({ onLogout }: { onLogout: () => void }) {
   // position is already intact — only focus needs returning.
   const lastContentFocus = useRef<HTMLElement | null>(null);
   const loadNextRef = useRef<(() => void) | null>(null);
+  const updateContentFavoriteRef = useRef<((id: string, isFavorite: boolean) => void) | null>(null);
   // Albums-list scroll + focus to restore when returning from an opened album.
   const albumsRestore = useRef<AlbumsRestore | null>(null);
   const viewerRef = useRef(viewer);
@@ -397,6 +398,17 @@ export function Home({ onLogout }: { onLogout: () => void }) {
                 : null,
             );
           }}
+          onAssetFavoriteChange={(id, isFavorite) => {
+            setViewer((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    assets: prev.assets.map((a) => (a.id === id ? { ...a, isFavorite } : a)),
+                  }
+                : null,
+            );
+            updateContentFavoriteRef.current?.(id, isFavorite);
+          }}
         />
       )}
 
@@ -510,6 +522,7 @@ export function Home({ onLogout }: { onLogout: () => void }) {
                 onOpen={openViewer}
                 loadNextUnloaded={loadNextRef}
                 onAssetsChange={handleAssetsChange}
+                updateAssetFavorite={updateContentFavoriteRef}
               />
             </div>
           ) : route === 'timeline' ? (
@@ -519,6 +532,7 @@ export function Home({ onLogout }: { onLogout: () => void }) {
               onOpen={openViewer}
               loadNextUnloaded={loadNextRef}
               onAssetsChange={handleAssetsChange}
+              updateAssetFavorite={updateContentFavoriteRef}
               emptyLabel={t('timeline.emptyTitle')}
               emptyHint={t('timeline.emptyHint')}
             />
@@ -529,11 +543,12 @@ export function Home({ onLogout }: { onLogout: () => void }) {
               onOpen={openViewer}
               loadNextUnloaded={loadNextRef}
               onAssetsChange={handleAssetsChange}
+              updateAssetFavorite={updateContentFavoriteRef}
               emptyLabel={t('favorites.emptyTitle')}
               emptyHint={t('favorites.emptyHint')}
             />
           ) : route === 'search' ? (
-            <Search onOpen={openViewer} />
+            <Search onOpen={openViewer} updateAssetFavorite={updateContentFavoriteRef} />
           ) : route === 'wallpaper' ? (
             <Wallpaper backRef={wallpaperBack} onFullscreen={setWpFullscreen} />
           ) : route === 'settings' ? (

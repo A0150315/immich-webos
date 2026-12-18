@@ -2,11 +2,12 @@ import { useEffect, useState, useRef, useCallback, useMemo } from 'preact/hooks'
 import { createPortal } from 'preact/compat';
 import { Asset } from '../api/assets';
 import { loadBlobUrl, revoke, appliesExifOrientation } from '../api/media';
-import { thumbnailUrl, videoStreamUrl, originalUrl, getAssetLocation, getAssetOrientation, trashAsset } from '../api/client';
+import { thumbnailUrl, videoStreamUrl, originalUrl, getAssetLocation, getAssetOrientation, trashAsset, setAssetFavorite, ApiError } from '../api/client';
 import { Key, isBack, dirFromKey } from '../nav/keys';
 import { fetchStations, Station } from '../api/radio';
 import { keepAwake } from '../api/screensaver';
 import { Icon } from '../components/Icon';
+import { IconName } from '../components/icons';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { aimAtFaces } from './faceCrop';
 import {
@@ -37,6 +38,7 @@ interface Props {
   // called when the user toggles shuffle
   onShuffleChange?: (on: boolean) => Promise<boolean> | boolean | void;
   onAssetDeleted?: (id: string) => void;
+  onAssetFavoriteChange?: (id: string, isFavorite: boolean) => void;
 }
 
 const NON_BROWSER_IMAGE_RE = /\.(heic|heif|dng|raw|cr2|cr3|nef|arw|raf|orf|rw2|tif|tiff)$/i;
@@ -110,6 +112,7 @@ export function WallpaperPlayer({
   onNearEnd,
   onShuffleChange,
   onAssetDeleted,
+  onAssetFavoriteChange,
 }: Props) {
   const { t } = useI18n();
   const wallpaperFit = useMemo(() => getWallpaperFit(), []);
@@ -165,9 +168,13 @@ export function WallpaperPlayer({
   // true while d-pad focus sits on the music button or one of its genre pills;
   // gates the genre popover so it only shows when the music control is focused
   const [musicFocus, setMusicFocus] = useState(false);
-  // transient feedback pill, shown briefly on play/pause or delete
-  const [pill, setPill] = useState<{ kind: 'paused' | 'playing' | 'trash' | 'error'; text: string } | null>(null);
+  // transient feedback pill, shown briefly on play/pause, favorite, or delete
+  const [pill, setPill] = useState<{ kind: 'paused' | 'playing' | 'trash' | 'favorite' | 'unfavorite' | 'error'; text: string } | null>(null);
   const pillTimer = useRef<number | undefined>(undefined);
+  const [favoriteOverrides, setFavoriteOverrides] = useState<Record<string, boolean>>({});
+  const favoriteOverridesRef = useRef(favoriteOverrides);
+  favoriteOverridesRef.current = favoriteOverrides;
+  const favInFlightRef = useRef<Set<string>>(new Set());
   const inFlight = useRef<Map<number, Promise<Cached | null>>>(new Map());
   // caption (place + date) committed together so a switch animates it ONCE.
   // Date is on the asset immediately but the place is reverse-geocoded async;
@@ -958,11 +965,38 @@ export function WallpaperPlayer({
     poke();
   }, [poke]);
 
-  const flashPill = useCallback((kind: 'paused' | 'playing' | 'trash' | 'error', text: string) => {
+  const flashPill = useCallback((kind: 'paused' | 'playing' | 'trash' | 'favorite' | 'unfavorite' | 'error', text: string) => {
     setPill({ kind, text });
     window.clearTimeout(pillTimer.current);
     pillTimer.current = window.setTimeout(() => setPill(null), 1500);
   }, []);
+
+  const toggleFavorite = useCallback(async () => {
+    const target = assetsRef.current[iRef.current];
+    if (!target || favInFlightRef.current.has(target.id)) return;
+    const prev = favoriteOverridesRef.current[target.id] ?? !!target.isFavorite;
+    const next = !prev;
+    favInFlightRef.current.add(target.id);
+    setFavoriteOverrides((m) => ({ ...m, [target.id]: next }));
+    onAssetFavoriteChange?.(target.id, next);
+    flashPill(
+      next ? 'favorite' : 'unfavorite',
+      t(next ? 'player.addedToFavorites' : 'player.removedFromFavorites'),
+    );
+    try {
+      await setAssetFavorite(target.id, next);
+    } catch (e) {
+      setFavoriteOverrides((m) => ({ ...m, [target.id]: prev }));
+      onAssetFavoriteChange?.(target.id, prev);
+      const msg =
+        e instanceof ApiError && e.status === 403
+          ? t('player.favoriteForbidden')
+          : t('player.favoriteError');
+      flashPill('error', msg);
+    } finally {
+      favInFlightRef.current.delete(target.id);
+    }
+  }, [flashPill, onAssetFavoriteChange, t]);
 
   const requestDelete = useCallback(() => {
     if (!allowDelete || deleteTargetRef.current) return;
@@ -1154,6 +1188,12 @@ export function WallpaperPlayer({
           flashPill(next ? 'paused' : 'playing', t(next ? 'player.paused' : 'player.playing'));
           return next;
         });
+      } else if (
+        code === Key.Yellow ||
+        (code === 70 && !e.ctrlKey && !e.metaKey && !e.altKey)
+      ) {
+        e.preventDefault();
+        void toggleFavorite();
       } else if (allowDelete && (code === Key.Red || code === Key.Delete)) {
         e.preventDefault();
         requestDelete();
@@ -1161,11 +1201,24 @@ export function WallpaperPlayer({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [allowDelete, advance, onExit, poke, flashPill, enterBar, leaveBar, focusBarBtn, focusGenreBtn, focusMusicBtn, requestDelete, t]);
+  }, [allowDelete, advance, onExit, poke, flashPill, enterBar, leaveBar, focusBarBtn, focusGenreBtn, focusMusicBtn, requestDelete, toggleFavorite, t]);
 
   if (!asset) return null;
 
   const cur = cache.current.get(i);
+  const isCurFavorite = favoriteOverrides[asset.id] ?? !!asset.isFavorite;
+  const pillIcon: IconName =
+    pill?.kind === 'paused'
+      ? 'pause'
+      : pill?.kind === 'playing'
+        ? 'play'
+        : pill?.kind === 'favorite'
+          ? 'favoriteFilled'
+          : pill?.kind === 'unfavorite'
+            ? 'favorite'
+            : pill?.kind === 'error'
+              ? 'info'
+              : 'trash';
   // spinner: current video still decoding, a manual d-pad nav waiting on its
   // target frame to load, or a shuffle batch fetch in flight
   const buffering = (!!asset.isVideo && !(cur?.decoded)) || navPending || !!shuffleBusy;
@@ -1244,11 +1297,8 @@ export function WallpaperPlayer({
       <div class="wp-player-ui">
         <div class={'wp-player-top' + (focusBar ? ' bar-focus' : '')} ref={barRef}>
           {pill && (
-            <span class="wp-player-pill">
-              <Icon
-                name={pill.kind === 'paused' ? 'pause' : pill.kind === 'playing' ? 'play' : 'trash'}
-                size={22}
-              />
+            <span class={'wp-player-pill' + (pill.kind === 'favorite' ? ' is-fav' : pill.kind === 'error' ? ' is-err' : '')}>
+              <Icon name={pillIcon} size={22} />
               {pill.text}
             </span>
           )}
@@ -1313,7 +1363,18 @@ export function WallpaperPlayer({
           >
             <Icon name="shuffle" size={22} />
           </button>
-          {allowDelete && <span class="wp-bar-sep" aria-hidden="true" />}
+          <span class="wp-bar-sep" aria-hidden="true" />
+          <button
+            class={'wp-icon-btn wp-icon-btn--fav' + (isCurFavorite ? ' favorited' : '')}
+            onClick={() => {
+              void toggleFavorite();
+              poke();
+            }}
+            title={isCurFavorite ? t('player.removeFromFavorites') : t('player.addToFavorites')}
+            aria-label={isCurFavorite ? t('player.removeFromFavorites') : t('player.addToFavorites')}
+          >
+            <Icon name={isCurFavorite ? 'favoriteFilled' : 'favorite'} size={22} />
+          </button>
           {allowDelete && (
             <button
               class="wp-icon-btn wp-icon-btn--danger"

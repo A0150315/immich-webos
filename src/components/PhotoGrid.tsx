@@ -21,6 +21,8 @@ interface Props {
   loadNextUnloaded?: { current: (() => void) | null };
   // called whenever the flat asset list grows (new bucket loaded)
   onAssetsChange?: (assets: Asset[]) => void;
+  // ref filled with a function that patches an asset's favorite flag in-place
+  updateAssetFavorite?: { current: ((id: string, isFavorite: boolean) => void) | null };
   // shown (centered, with the broken logo) when the bucket list loads empty
   emptyLabel?: string;
   emptyHint?: string;
@@ -39,7 +41,7 @@ interface Props {
 // reconcile this whole grid. All props are stable (Home useCallback's the
 // loaders; literals for the rest), so a re-render with the same view is a
 // no-op here instead of an 800ms+ diff of every thumbnail vnode.
-export const PhotoGrid = memo(function PhotoGrid({ loadBuckets, loadBucket, onOpen, loadNextUnloaded, onAssetsChange, emptyLabel, emptyHint }: Props) {
+export const PhotoGrid = memo(function PhotoGrid({ loadBuckets, loadBucket, onOpen, loadNextUnloaded, onAssetsChange, updateAssetFavorite, emptyLabel, emptyHint }: Props) {
   const { t } = useI18n();
   const [buckets, setBuckets] = useState<TimeBucket[]>([]);
   const [fetched, setFetched] = useState(false); // bucket list resolved (may be empty)
@@ -73,6 +75,30 @@ export const PhotoGrid = memo(function PhotoGrid({ loadBuckets, loadBucket, onOp
       if (next) ensureBucket(next.timeBucket);
     };
   }
+  if (updateAssetFavorite) {
+    updateAssetFavorite.current = (id: string, isFavorite: boolean) => {
+      setLoaded((prev) => {
+        let changed = false;
+        const next: Record<string, Asset[]> = {};
+        for (const tb of Object.keys(prev)) {
+          const arr = prev[tb];
+          const idx = arr.findIndex((a) => a.id === id);
+          if (idx === -1 || arr[idx].isFavorite === isFavorite) {
+            next[tb] = arr;
+          } else {
+            changed = true;
+            next[tb] = arr.map((a, k) => (k === idx ? { ...a, isFavorite } : a));
+          }
+        }
+        return changed ? next : prev;
+      });
+    };
+  }
+  useEffect(() => {
+    return () => {
+      if (updateAssetFavorite) updateAssetFavorite.current = null;
+    };
+  }, [updateAssetFavorite]);
 
   // Stable: reads `loaded` via ref, so it never changes identity. Passed to
   // every section as-is.

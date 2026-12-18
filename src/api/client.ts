@@ -408,6 +408,27 @@ export async function getPartners(): Promise<Partner[]> {
   return jsonReq<Partner[]>('/partners?direction=shared-with');
 }
 
+let partnerMapCache: { key: string; promise: Promise<Map<string, Partner>> } | null = null;
+
+async function getPartnerMap(): Promise<Map<string, Partner>> {
+  const key = `${getServer()}:${getUser()?.userId ?? ''}`;
+  if (partnerMapCache && partnerMapCache.key === key) {
+    return partnerMapCache.promise;
+  }
+  const promise = getPartners()
+    .then((list) => {
+      const map = new Map<string, Partner>();
+      for (const p of list) map.set(p.id, p);
+      return map;
+    })
+    .catch(() => {
+      if (partnerMapCache?.promise === promise) partnerMapCache = null;
+      return new Map<string, Partner>();
+    });
+  partnerMapCache = { key, promise };
+  return promise;
+}
+
 export function userProfileImageUrl(userId: string, profileChangedAt?: string): string {
   const path = `${base()}/users/${encodeURIComponent(userId)}/profile-image`;
   const q = qs({ updatedAt: profileChangedAt || undefined });
@@ -574,6 +595,86 @@ export async function searchRandom(
     .map(mapAsset);
 }
 
+// --- Memories ---
+
+export interface Memory {
+  id: string;
+  type: string;
+  memoryAt: string;
+  data: {
+    year: number;
+    personId?: string;
+    personName?: string;
+  };
+  assets: import('./assets').Asset[];
+}
+
+interface MemoryResponseDto {
+  id: string;
+  type: string;
+  memoryAt: string;
+  deletedAt?: string | null;
+  data?: {
+    year?: number;
+    personId?: string;
+    personName?: string;
+  };
+  assets?: AssetResponseDto[];
+}
+
+function localIsoDate(): string {
+  const d = new Date();
+  return (
+    d.getFullYear() +
+    '-' +
+    pad2(String(d.getMonth() + 1)) +
+    '-' +
+    pad2(String(d.getDate()))
+  );
+}
+
+// Today's active "On This Day" memories via GET /api/memories?for=YYYY-MM-DD&type=on_this_day.
+export async function getMemories(forDate: string = localIsoDate()): Promise<Memory[]> {
+  const q = qs({ for: forDate, type: 'on_this_day' });
+  const raw = await jsonReq<MemoryResponseDto[]>('/memories?' + q);
+  if (!Array.isArray(raw)) return [];
+
+  const motionIds = new Set<string>();
+  for (const m of raw) {
+    for (const a of m.assets || []) {
+      if (a.livePhotoVideoId) motionIds.add(a.livePhotoVideoId);
+    }
+  }
+
+  const out: Memory[] = [];
+  for (const m of raw) {
+    if (m.deletedAt) continue;
+    const assets = (m.assets || [])
+      .filter(
+        (a) =>
+          !a.isTrashed &&
+          a.visibility !== 'hidden' &&
+          a.visibility !== 'locked' &&
+          (a.type === 'IMAGE' || a.type === 'VIDEO') &&
+          !motionIds.has(a.id),
+      )
+      .map(mapAsset);
+    if (assets.length === 0) continue;
+    out.push({
+      id: m.id,
+      type: m.type,
+      memoryAt: m.memoryAt,
+      data: {
+        year: m.data?.year ?? new Date(m.memoryAt).getFullYear(),
+        personId: m.data?.personId,
+        personName: m.data?.personName,
+      },
+      assets,
+    });
+  }
+  return out;
+}
+
 // --- People ---
 
 export interface Person {
@@ -643,12 +744,46 @@ export interface AssetLocation {
   country?: string;
 }
 
+export interface AssetDetails {
+  location: AssetLocation;
+  fileName?: string;
+  dateTime?: string;
+  make?: string;
+  model?: string;
+  lensModel?: string;
+  fNumber?: number;
+  exposureTime?: string;
+  iso?: number;
+  focalLength?: number;
+  width?: number;
+  height?: number;
+  fileSizeInByte?: number;
+  ownerId?: string;
+  ownerName?: string;
+  isOwn?: boolean;
+  hasPartners?: boolean;
+}
+
 interface AssetInfo {
   location: AssetLocation;
   // EXIF orientation, normalised to 1 (upright) when absent or unparseable.
   // Immich returns it as a string; anything other than 1 means the pixels are
   // stored rotated or mirrored relative to how they should be displayed.
   orientation: number;
+  fileName?: string;
+  dateTime?: string;
+  make?: string;
+  model?: string;
+  lensModel?: string;
+  fNumber?: number;
+  exposureTime?: string;
+  iso?: number;
+  focalLength?: number;
+  width?: number;
+  height?: number;
+  fileSizeInByte?: number;
+  ownerId?: string;
+  ownerName?: string;
 }
 
 const MAX_META_CACHE = 300;
@@ -668,8 +803,30 @@ async function getAssetInfo(id: string): Promise<AssetInfo> {
   const hit = infoCache.get(id);
   if (hit) return hit;
   const a = await jsonReq<{
-    exifInfo?: { city?: string; state?: string; country?: string; orientation?: string | null };
-  }>(`/assets/${id}`);
+    originalFileName?: string;
+    fileCreatedAt?: string;
+    ownerId?: string;
+    owner?: { name?: string };
+    width?: number | null;
+    height?: number | null;
+    exifInfo?: {
+      city?: string | null;
+      state?: string | null;
+      country?: string | null;
+      orientation?: string | null;
+      dateTimeOriginal?: string | null;
+      make?: string | null;
+      model?: string | null;
+      lensModel?: string | null;
+      fNumber?: number | null;
+      exposureTime?: string | null;
+      iso?: number | null;
+      focalLength?: number | null;
+      exifImageWidth?: number | null;
+      exifImageHeight?: number | null;
+      fileSizeInByte?: number | null;
+    };
+  }>(`/assets/${encodeURIComponent(id)}`);
   const raw = parseInt(a.exifInfo?.orientation ?? '', 10);
   const info: AssetInfo = {
     location: {
@@ -681,6 +838,20 @@ async function getAssetInfo(id: string): Promise<AssetInfo> {
     // oriented photo via the preview costs sharpness, showing a rotated one
     // costs the shot.
     orientation: a.exifInfo?.orientation == null ? 1 : isNaN(raw) ? 0 : raw,
+    fileName: a.originalFileName ?? undefined,
+    dateTime: a.exifInfo?.dateTimeOriginal ?? a.fileCreatedAt ?? undefined,
+    make: a.exifInfo?.make ?? undefined,
+    model: a.exifInfo?.model ?? undefined,
+    lensModel: a.exifInfo?.lensModel ?? undefined,
+    fNumber: a.exifInfo?.fNumber ?? undefined,
+    exposureTime: a.exifInfo?.exposureTime ?? undefined,
+    iso: a.exifInfo?.iso ?? undefined,
+    focalLength: a.exifInfo?.focalLength ?? undefined,
+    width: a.width ?? a.exifInfo?.exifImageWidth ?? undefined,
+    height: a.height ?? a.exifInfo?.exifImageHeight ?? undefined,
+    fileSizeInByte: a.exifInfo?.fileSizeInByte ?? undefined,
+    ownerId: a.ownerId ?? undefined,
+    ownerName: a.owner?.name ?? undefined,
   };
   setBounded(infoCache, id, info, MAX_META_CACHE);
   return info;
@@ -692,6 +863,32 @@ export async function getAssetLocation(id: string): Promise<AssetLocation> {
 
 export async function getAssetOrientation(id: string): Promise<number> {
   return (await getAssetInfo(id)).orientation;
+}
+
+export async function getAssetDetails(id: string): Promise<AssetDetails> {
+  const [info, partners] = await Promise.all([getAssetInfo(id), getPartnerMap()]);
+  const myUserId = getUser()?.userId;
+  const isOwn = info.ownerId ? (myUserId ? info.ownerId === myUserId : undefined) : undefined;
+  const partnerName = info.ownerId ? partners.get(info.ownerId)?.name : undefined;
+  return {
+    location: info.location,
+    fileName: info.fileName,
+    dateTime: info.dateTime,
+    make: info.make,
+    model: info.model,
+    lensModel: info.lensModel,
+    fNumber: info.fNumber,
+    exposureTime: info.exposureTime,
+    iso: info.iso,
+    focalLength: info.focalLength,
+    width: info.width,
+    height: info.height,
+    fileSizeInByte: info.fileSizeInByte,
+    ownerId: info.ownerId,
+    ownerName: isOwn ? undefined : partnerName ?? info.ownerName,
+    isOwn,
+    hasPartners: partners.size > 0,
+  };
 }
 
 // Detected-face bounding box, normalized to 0..1 of the image. Immich reports
@@ -754,6 +951,25 @@ export function videoStreamUrl(id: string): string {
 export function originalStreamUrl(id: string): string {
   const q = qs(getAuthQuery());
   return `${base()}/assets/${id}/original?${q}`;
+}
+
+// Toggle favorite status on a single asset (PUT /api/assets/:id).
+export async function setAssetFavorite(id: string, isFavorite: boolean): Promise<void> {
+  const res = await fetch(`${base()}/assets/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders(),
+    },
+    body: JSON.stringify({ isFavorite }),
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    if (res.status === 403) {
+      throw new ApiError(res.status, body || 'Permission denied (asset.update required)');
+    }
+    throw new ApiError(res.status, body || res.statusText);
+  }
 }
 
 // Soft-delete an asset to Immich Trash (recoverable for 30 days).
