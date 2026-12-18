@@ -5,8 +5,24 @@ const LIVE_PLAY_KEY = 'immich.livePlay';
 const VIDEO_QUALITY_KEY = 'immich.videoQuality';
 const SORT_KEY = 'immich.sort.';
 const OVERLAY_HIDDEN_KEY = 'immich.overlayHidden';
+const SHOW_PARTNERS_KEY = 'immich.showPartners';
+const ALLOW_DELETE_KEY = 'immich.allowDelete';
+const WALLPAPER_INTERVAL_KEY = 'immich.wallpaperIntervalMs';
+const WALLPAPER_FIT_KEY = 'immich.wallpaperFit';
+const WALLPAPER_QUALITY_KEY = 'immich.wallpaperQuality';
 
 export type VideoQuality = 'transcoded' | 'original';
+export type WallpaperFit = 'contain' | 'cover';
+export type WallpaperQuality = 'preview' | 'original';
+
+export const WALLPAPER_INTERVALS = [
+  { label: '5s', ms: 5000 },
+  { label: '10s', ms: 10000 },
+  { label: '30s', ms: 30000 },
+  { label: '5m', ms: 300000 },
+  { label: '10m', ms: 600000 },
+] as const;
+export const DEFAULT_WALLPAPER_INTERVAL_MS = 30000;
 
 // Preferred video stream quality. Defaults to transcoded (lighter for the TV);
 // once the user switches a video to Original it becomes the default for every
@@ -59,4 +75,53 @@ export function getSort(section: SortSection): SortDir {
 export function setSort(section: SortSection, dir: SortDir): void {
   if (dir === 'asc') localStorage.setItem(SORT_KEY + section, 'asc');
   else localStorage.removeItem(SORT_KEY + section);
+}
+
+// Whether Partner Sharing ("Show in timeline") assets are included in timeline
+// and wallpaper random feeds. Default true.
+export function getShowPartners(): boolean {
+  return localStorage.getItem(SHOW_PARTNERS_KEY) !== '0';
+}
+
+export function setShowPartners(on: boolean): void {
+  if (on) localStorage.removeItem(SHOW_PARTNERS_KEY);
+  else localStorage.setItem(SHOW_PARTNERS_KEY, '0');
+}
+
+// Whether remote-control Move to Trash is enabled in Fullscreen and WallpaperPlayer.
+export function getAllowDelete(): boolean {
+  return localStorage.getItem(ALLOW_DELETE_KEY) !== '0';
+}
+
+export function setAllowDelete(on: boolean): void {
+  if (on) localStorage.removeItem(ALLOW_DELETE_KEY);
+  else localStorage.setItem(ALLOW_DELETE_KEY, '0');
+}
+
+export function getWallpaperIntervalMs(): number {
+  const raw = Number(localStorage.getItem(WALLPAPER_INTERVAL_KEY));
+  return WALLPAPER_INTERVALS.some((s) => s.ms === raw) ? raw : DEFAULT_WALLPAPER_INTERVAL_MS;
+}
+
+export function setWallpaperIntervalMs(ms: number): void {
+  if (ms === DEFAULT_WALLPAPER_INTERVAL_MS) localStorage.removeItem(WALLPAPER_INTERVAL_KEY);
+  else localStorage.setItem(WALLPAPER_INTERVAL_KEY, String(ms));
+}
+
+export function getWallpaperFit(): WallpaperFit {
+  return localStorage.getItem(WALLPAPER_FIT_KEY) === 'cover' ? 'cover' : 'contain';
+}
+
+export function setWallpaperFit(fit: WallpaperFit): void {
+  if (fit === 'cover') localStorage.setItem(WALLPAPER_FIT_KEY, 'cover');
+  else localStorage.removeItem(WALLPAPER_FIT_KEY);
+}
+
+export function getWallpaperQuality(): WallpaperQuality {
+  return localStorage.getItem(WALLPAPER_QUALITY_KEY) === 'preview' ? 'preview' : 'original';
+}
+
+export function setWallpaperQuality(q: WallpaperQuality): void {
+  if (q === 'preview') localStorage.setItem(WALLPAPER_QUALITY_KEY, 'preview');
+  else localStorage.removeItem(WALLPAPER_QUALITY_KEY);
 }

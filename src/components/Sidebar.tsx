@@ -8,7 +8,7 @@ import pkg from '../../package.json';
 
 const APP_VERSION = 'v' + pkg.version;
 
-export type Route = 'timeline' | 'albums' | 'favorites' | 'search' | 'wallpaper';
+export type Route = 'timeline' | 'albums' | 'favorites' | 'search' | 'wallpaper' | 'settings';
 
 interface Item {
   route: Route;
@@ -22,6 +22,7 @@ const ITEMS: Item[] = [
   { route: 'albums', label: 'Albums', icon: 'albums' },
   { route: 'favorites', label: 'Favorites', icon: 'favorite' },
   { route: 'wallpaper', label: 'Wallpaper', icon: 'wallpaper' },
+  { route: 'settings', label: 'Settings', icon: 'settings' },
 ];
 
 interface Props {

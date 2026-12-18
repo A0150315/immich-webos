@@ -27,6 +27,7 @@ import { Albums, AlbumsRestore } from './Albums';
 import { Search } from './Search';
 import { Fullscreen } from './Fullscreen';
 import { Wallpaper, resetWallpaperCaches } from './Wallpaper';
+import { Settings } from './Settings';
 import { AccountPill } from './AccountPill';
 import { getActiveProfileId, removeProfile } from '../auth/profiles';
 import { useRemote } from '../nav/useRemote';
@@ -533,6 +534,8 @@ export function Home({ onLogout }: { onLogout: () => void }) {
             <Search onOpen={openViewer} />
           ) : route === 'wallpaper' ? (
             <Wallpaper backRef={wallpaperBack} onFullscreen={setWpFullscreen} />
+          ) : route === 'settings' ? (
+            <Settings onShowPartnersChanged={resetWallpaperCaches} />
           ) : (
             <Albums
               order={sort.albums}

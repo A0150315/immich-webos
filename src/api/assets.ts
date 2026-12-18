@@ -17,6 +17,7 @@ export interface Asset {
   thumbhash?: string | null;
   isFavorite?: boolean; // weights the wallpaper shuffle toward favorites
   originalFileName?: string;
+  originalMimeType?: string;
 }
 
 // Pre-columnar Immich (and some proxies) answer /timeline/bucket with a plain

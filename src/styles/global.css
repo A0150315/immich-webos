@@ -1878,6 +1878,16 @@ select {
   object-fit: cover;
   display: block;
 }
+.wp-tile-img.wp-tile-fade {
+  position: absolute;
+  top: 0;
+  left: 0;
+  opacity: 0;
+  transition: opacity 0.9s ease;
+}
+.wp-tile-img.wp-tile-fade.on {
+  opacity: 1;
+}
 /* pointer hover feedback without stealing the focus ring */
 .wp-tile:hover:not(:focus) {
   box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.4);
@@ -2382,4 +2392,88 @@ select {
 }
 .picker-server-label {
   color: var(--muted);
+}
+
+/* ---------- Settings ---------- */
+.st-page {
+  height: 100%;
+  overflow-y: auto;
+  padding: 44px 56px 56px;
+}
+.st-head {
+  margin-bottom: 28px;
+}
+.st-title {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 500;
+  color: var(--fg);
+}
+.st-sub {
+  margin: 6px 0 0;
+  font-size: 18px;
+  color: var(--muted);
+}
+.st-list {
+  max-width: 980px;
+}
+.st-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 18px 24px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.st-row + .st-row {
+  margin-top: 12px;
+}
+.st-info {
+  flex: 1;
+  min-width: 0;
+  padding-right: 24px;
+}
+.st-label {
+  font-size: 20px;
+  font-weight: 500;
+  color: var(--fg);
+}
+.st-hint {
+  margin-top: 4px;
+  font-size: 15px;
+  color: var(--muted);
+}
+.st-opts {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--surface-2);
+}
+.st-pill {
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 16px;
+  font-weight: 500;
+  padding: 9px 18px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.st-pill + .st-pill {
+  margin-left: 4px;
+}
+.st-pill:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.1);
+}
+.st-pill.active {
+  color: #0a0a0a;
+  background: var(--accent);
+}
+.st-pill:focus {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent);
 }

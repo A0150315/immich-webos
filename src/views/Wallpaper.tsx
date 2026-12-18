@@ -8,6 +8,7 @@ import {
   getAlbumBucket,
   thumbnailUrl,
   searchByType,
+  searchRandom,
   TimeBucket,
   BucketColumns,
   Order,
@@ -41,11 +42,10 @@ interface Collection {
   order?: Order;
 }
 
-// No combined photos+videos collection: videos play with their ORIGINAL audio
-// (webOS has a single hardware media pipeline, so background music and video
-// can't decode at once — see WallpaperPlayer), and mixing silent stills with
-// full-audio clips made for a jarring show.
+const RANDOM_BATCH_SIZE = 60;
+
 const COLLECTIONS: Collection[] = [
+  { id: 'random', label: 'Random', hint: 'Photos & videos across your whole library', icon: 'shuffle', filter: () => true },
   { id: 'photos', label: 'Photos', hint: 'All photos', icon: 'wallpaper', type: 'IMAGE', filter: (a) => a.isImage },
   { id: 'videos', label: 'Videos', hint: 'All videos', icon: 'playCircle', type: 'VIDEO', filter: (a) => a.isVideo },
 ];
@@ -83,29 +83,42 @@ export function Wallpaper({ backRef, onFullscreen }: Props) {
   const prevLen = useRef(0);
   const [focused, setFocused] = useState<Collection>(COLLECTIONS[0]);
   const [player, setPlayer] = useState<Asset[] | null>(null);
-  const [playerMode, setPlayerMode] = useState<'photos' | 'videos'>('photos');
+  const [playerMode, setPlayerMode] = useState<'photos' | 'videos' | 'mixed'>('photos');
+  const [playerInitialShuffle, setPlayerInitialShuffle] = useState(false);
+  const [queueKey, setQueueKey] = useState(0);
+  const [shuffleBusy, setShuffleBusy] = useState(false);
   const [preparing, setPreparing] = useState<Collection | null>(null);
   const [emptySource, setEmptySource] = useState<Collection | null>(null);
   const homeRef = useRef<HTMLDivElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
   // bumped to cancel an in-flight prepare (Back pressed while preparing)
   const prepToken = useRef(0);
-  // paged bucket cursor for the currently-playing collection: buckets load one
-  // at a time as the slideshow nears the end, instead of all up front.
+  // paged bucket or true-random cursor for the currently-playing collection
   const feed = useRef<{
+    random: boolean;
+    type?: 'IMAGE' | 'VIDEO';
+    albumId?: string;
     buckets: TimeBucket[];
     idx: number;
     filter: (a: Asset) => boolean;
     loading: boolean;
-    order: Order; // drives the shuffle-off resort direction
+    exhausted: boolean;
+    order: Order;
     fetchBucket: (timeBucket: string) => Promise<BucketColumns | null>;
+    seenIds: Set<string>;
   } | null>(null);
+
+  const exitPlayer = useCallback(() => {
+    prepToken.current++;
+    setShuffleBusy(false);
+    setPlayer(null);
+  }, []);
 
   // wire the shell's Back button to pop our internal state
   useEffect(() => {
     backRef.current = () => {
       if (player) {
-        setPlayer(null);
+        exitPlayer();
         return true;
       }
       if (preparing) {
@@ -122,7 +135,7 @@ export function Wallpaper({ backRef, onFullscreen }: Props) {
     return () => {
       backRef.current = null;
     };
-  }, [backRef, player, preparing, emptySource]);
+  }, [backRef, player, preparing, emptySource, exitPlayer]);
 
   useEffect(() => {
     onFullscreen(!!player);
@@ -242,68 +255,188 @@ export function Wallpaper({ backRef, onFullscreen }: Props) {
     while (f.idx < f.buckets.length) {
       const cols = await f.fetchBucket(f.buckets[f.idx++].timeBucket).catch(() => null);
       if (prepToken.current !== token) return [];
-      const add = cols ? flattenBucket(cols).filter(f.filter) : [];
+      const add = cols
+        ? flattenBucket(cols).filter((a) => !deletedAssetIds.has(a.id) && f.filter(a))
+        : [];
       if (add.length) return add;
     }
     return [];
   };
 
+  // Pull a true library-wide (or album-wide) random batch, excluding seen and
+  // deleted IDs. If an entire batch has already been seen (e.g. a small album),
+  // clear seenIds keeping only the currently visible ID and retry once.
+  const pullRandomBatch = async (
+    f: NonNullable<typeof feed.current>,
+    token: number,
+    currentId?: string,
+  ): Promise<Asset[]> => {
+    const albumIds = f.albumId ? [f.albumId] : undefined;
+    const items = await searchRandom({
+      size: RANDOM_BATCH_SIZE,
+      type: f.type,
+      albumIds,
+    }).catch(() => null);
+    if (prepToken.current !== token || !items || !items.length) return [];
+
+    let add = items.filter((a) => !deletedAssetIds.has(a.id) && !f.seenIds.has(a.id));
+    if (add.length === 0) {
+      f.seenIds.clear();
+      if (currentId && !deletedAssetIds.has(currentId)) f.seenIds.add(currentId);
+      const retry = await searchRandom({
+        size: RANDOM_BATCH_SIZE,
+        type: f.type,
+        albumIds,
+      }).catch(() => null);
+      if (prepToken.current !== token || !retry) return [];
+      add = retry.filter((a) => !deletedAssetIds.has(a.id) && !f.seenIds.has(a.id));
+      if (add.length === 0) {
+        f.exhausted = true;
+        return [];
+      }
+    }
+    for (const a of add) f.seenIds.add(a.id);
+    return add;
+  };
+
   // onNearEnd: append the next batch to the live play list (guarded so overlapping
-  // near-end fires don't double-load the same bucket).
-  const loadMore = useCallback(async () => {
+  // near-end fires don't double-load).
+  const loadMore = useCallback(async (currentId?: string) => {
     const f = feed.current;
-    if (!f || f.loading) return;
+    if (!f || f.loading || f.exhausted) return;
     f.loading = true;
-    const add = await pullBatch(prepToken.current);
-    if (add.length) setPlayer((prev) => (prev ? [...prev, ...add] : add));
-    f.loading = false;
+    const token = prepToken.current;
+    try {
+      const add = f.random
+        ? await pullRandomBatch(f, token, currentId)
+        : await pullBatch(token);
+      if (prepToken.current !== token) return;
+      if (add.length) setPlayer((prev) => (prev ? [...prev, ...add] : add));
+    } finally {
+      if (prepToken.current === token) f.loading = false;
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Shuffle toggled in the player: reorder the NOT-YET-CONSUMED buckets so the
-  // pages that stream in next are sampled from across the whole timeline (a
-  // library-wide bound), not just the chronological tail. Off restores
-  // chronological order. Already-loaded assets are permuted by the player.
-  const onShuffleChange = useCallback((on: boolean) => {
+  // Shuffle toggled in the player: ON switches to a fresh true-random batch via
+  // POST /api/search/random; OFF returns to the chronological bucket feed from
+  // the beginning.
+  const onShuffleChange = useCallback(async (on: boolean): Promise<boolean> => {
     const f = feed.current;
-    if (!f) return;
-    const rest = f.buckets.slice(f.idx);
-    if (on) {
-      for (let k = rest.length - 1; k > 0; k--) {
-        const j = Math.floor(Math.random() * (k + 1));
-        [rest[k], rest[j]] = [rest[j], rest[k]];
+    if (!f) return false;
+    const token = ++prepToken.current;
+    f.loading = true;
+    f.exhausted = false;
+    setShuffleBusy(true);
+    try {
+      if (on) {
+        f.seenIds.clear();
+        const batch = await pullRandomBatch(f, token);
+        if (prepToken.current !== token || !batch.length) return false;
+        f.random = true;
+        setQueueKey((k) => k + 1);
+        setPlayer(batch);
+        return true;
       }
-    } else if (f.order === 'asc') {
-      rest.sort((a, b) => (a.timeBucket < b.timeBucket ? -1 : 1)); // oldest first
-    } else {
-      rest.sort((a, b) => (a.timeBucket < b.timeBucket ? 1 : -1)); // newest first
+
+      if (f.buckets.length === 0) {
+        const buckets = await (f.albumId
+          ? getAlbumBuckets(f.albumId, f.order)
+          : getTimelineBuckets(f.order)
+        ).catch(() => [] as TimeBucket[]);
+        if (prepToken.current !== token) return false;
+        f.buckets = buckets;
+      }
+      f.idx = 0;
+      if (f.order === 'asc') {
+        f.buckets.sort((a, b) => (a.timeBucket < b.timeBucket ? -1 : 1));
+      } else {
+        f.buckets.sort((a, b) => (a.timeBucket < b.timeBucket ? 1 : -1));
+      }
+      const first = await pullBatch(token);
+      if (prepToken.current !== token || !first.length) return false;
+      f.random = false;
+      setQueueKey((k) => k + 1);
+      setPlayer(first);
+      return true;
+    } finally {
+      if (prepToken.current === token) {
+        f.loading = false;
+        setShuffleBusy(false);
+      }
     }
-    f.buckets = [...f.buckets.slice(0, f.idx), ...rest];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const openCollection = async (c: Collection) => {
     const token = ++prepToken.current;
     setEmptySource(null);
-    setPlayerMode(c.id === 'videos' ? 'videos' : 'photos');
+    setShuffleBusy(false);
+    const startShuffle = c.id === 'random';
+    setPlayerMode(c.id === 'random' ? 'mixed' : c.id === 'videos' ? 'videos' : 'photos');
+    setPlayerInitialShuffle(startShuffle);
     setPreparing(c);
-    // Album source: stream that album's buckets in `order` (asc default).
-    // Timeline source: the whole library, newest first (as before).
     const order: Order = c.order ?? 'desc';
-    const buckets = await (c.albumId
-      ? getAlbumBuckets(c.albumId, order)
-      : getTimelineBuckets(order)
-    ).catch(() => [] as TimeBucket[]);
-    if (prepToken.current !== token) return; // cancelled via Back
     const albumId = c.albumId;
+    const randomType = c.type ?? (albumId ? 'IMAGE' : undefined);
     const fetchBucket = albumId
       ? (tb: string) => getAlbumBucket(albumId, tb, order)
       : (tb: string) => getBucket(tb, order);
-    feed.current = { buckets, idx: 0, filter: c.filter, loading: false, order, fetchBucket };
+
+    if (startShuffle) {
+      const nextFeed = {
+        random: true,
+        type: randomType,
+        albumId,
+        buckets: [] as TimeBucket[],
+        idx: 0,
+        filter: c.filter,
+        loading: false,
+        exhausted: false,
+        order,
+        fetchBucket,
+        seenIds: new Set<string>(),
+      };
+      feed.current = nextFeed;
+      const first = await pullRandomBatch(nextFeed, token);
+      if (prepToken.current !== token) return;
+      setPreparing(null);
+      if (first.length) {
+        setQueueKey((k) => k + 1);
+        setPlayer(first);
+      } else {
+        setEmptySource(c);
+      }
+      return;
+    }
+
+    const buckets = await (albumId
+      ? getAlbumBuckets(albumId, order)
+      : getTimelineBuckets(order)
+    ).catch(() => [] as TimeBucket[]);
+    if (prepToken.current !== token) return; // cancelled via Back
+    feed.current = {
+      random: false,
+      type: randomType,
+      albumId,
+      buckets,
+      idx: 0,
+      filter: c.filter,
+      loading: false,
+      exhausted: false,
+      order,
+      fetchBucket,
+      seenIds: new Set<string>(),
+    };
     const first = await pullBatch(token); // just the first non-empty bucket
     if (prepToken.current !== token) return;
     setPreparing(null);
-    if (first.length) setPlayer(first);
-    else setEmptySource(c); // nothing matched this source
+    if (first.length) {
+      setQueueKey((k) => k + 1);
+      setPlayer(first);
+    } else {
+      setEmptySource(c); // nothing matched this source
+    }
   };
 
   return (
@@ -352,10 +485,14 @@ export function Wallpaper({ backRef, onFullscreen }: Props) {
         <WallpaperPlayer
           assets={player}
           mode={playerMode}
-          onExit={() => setPlayer(null)}
+          initialShuffle={playerInitialShuffle}
+          queueKey={queueKey}
+          shuffleBusy={shuffleBusy}
+          onExit={exitPlayer}
           onNearEnd={loadMore}
           onShuffleChange={onShuffleChange}
           onAssetDeleted={(id) => {
+            deletedAssetIds.add(id);
             setPlayer((prev) => (prev ? prev.filter((a) => a.id !== id) : null));
           }}
         />
@@ -416,6 +553,7 @@ async function albumImages(albumId: string): Promise<Asset[]> {
 // type-filtered metadata search (fast even for sparse types); album sources
 // sample the album's own images. Fetched once and cached per collection id.
 const poolCache = new Map<string, Promise<Asset[]>>();
+const deletedAssetIds = new Set<string>();
 function collectionPool(c: Collection): Promise<Asset[]> {
   let p = poolCache.get(c.id);
   if (!p) {
@@ -429,12 +567,14 @@ function collectionPool(c: Collection): Promise<Asset[]> {
   return p;
 }
 
-// Clear all wallpaper caches (hero previews + collection pools) — call on
-// logout/account switch so a new account doesn't see the old one's assets.
+// Clear all wallpaper caches (hero previews + collection pools + deleted IDs) —
+// call on logout/account switch or when Partner Sharing preference changes.
 export function resetWallpaperCaches(): void {
   for (const s of heroStore.values()) s.loaded.forEach((p) => revoke(p.url));
   heroStore.clear();
   poolCache.clear();
+  deletedAssetIds.clear();
+  heroEmit();
 }
 
 // re-render subscribers (the mounted Hero) whenever any collection's cache grows
@@ -572,9 +712,13 @@ function CollectionTile({
   onOpen: () => void;
 }) {
   const [cover, setCover] = useState<string | null>(null);
+  const [, force] = useState(0);
+  const [idx, setIdx] = useState(0);
+  const [layers, setLayers] = useState<{ a: string | null; b: string | null }>({ a: null, b: null });
+  const [showA, setShowA] = useState(true);
+  const showARef = useRef(true);
+
   useEffect(() => {
-    // Only albums show a real cover (their own thumbnail). Photos/Videos use a
-    // generic tile, so there's no per-tile library fetch for them.
     if (!collection.coverId) {
       setCover(null);
       return;
@@ -586,6 +730,38 @@ function CollectionTile({
     return () => { alive = false; };
   }, [collection.coverId]);
 
+  // For non-album tiles (Random / Photos / Videos), reuse the already-fetched
+  // hero previews with zero extra network requests and crossfade every 6s.
+  useEffect(() => {
+    if (collection.coverId) return;
+    const l = () => force((v) => v + 1);
+    heroListeners.add(l);
+    return () => {
+      heroListeners.delete(l);
+    };
+  }, [collection.coverId]);
+
+  const heroLoaded = collection.coverId ? [] : heroState(collection.id).loaded;
+
+  useEffect(() => {
+    if (collection.coverId || heroLoaded.length < 2) return;
+    const t = window.setInterval(() => setIdx((n) => (n + 1) % heroLoaded.length), 6000);
+    return () => window.clearInterval(t);
+  }, [collection.coverId, heroLoaded.length]);
+
+  const curHeroUrl = !collection.coverId ? (heroLoaded[idx] ?? heroLoaded[0])?.url ?? null : null;
+  useEffect(() => {
+    if (collection.coverId) {
+      setLayers({ a: null, b: null });
+      return;
+    }
+    if (!curHeroUrl) return;
+    const toA = !showARef.current;
+    setLayers((prev) => (toA ? { a: curHeroUrl, b: prev.b } : { a: prev.a, b: curHeroUrl }));
+    showARef.current = toA;
+    setShowA(toA);
+  }, [collection.coverId, curHeroUrl]);
+
   return (
     <button
       data-focusable={selected || undefined}
@@ -593,8 +769,19 @@ function CollectionTile({
       onKeyDown={onKeyDown}
       onClick={onOpen}
     >
-      {cover ? (
-        <img class="wp-tile-img" src={cover} />
+      {collection.coverId ? (
+        cover ? (
+          <img class="wp-tile-img" src={cover} />
+        ) : (
+          <div class="wp-tile-generic">
+            <Icon name={collection.icon} size={64} />
+          </div>
+        )
+      ) : layers.a || layers.b ? (
+        <>
+          {layers.a && <img class={'wp-tile-img wp-tile-fade' + (showA ? ' on' : '')} src={layers.a} decoding="async" />}
+          {layers.b && <img class={'wp-tile-img wp-tile-fade' + (!showA ? ' on' : '')} src={layers.b} decoding="async" />}
+        </>
       ) : (
         <div class="wp-tile-generic">
           <Icon name={collection.icon} size={64} />

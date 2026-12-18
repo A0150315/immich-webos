@@ -12,6 +12,7 @@ import {
   getVideoQuality,
   setVideoQuality,
   getOverlayHidden,
+  getAllowDelete,
 } from '../settings';
 
 interface Props {
@@ -60,6 +61,7 @@ function clampPan(x: number, y: number, z: number): { x: number; y: number } {
 export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAssetDeleted }: Props) {
   const [deletedIds, setDeletedIds] = useState<Set<string>>(() => new Set());
   const assets = assetsProp.filter((a) => !deletedIds.has(a.id));
+  const allowDelete = getAllowDelete();
   const [i, setI] = useState(index);
   const [deleteTarget, setDeleteTarget] = useState<Asset | null>(null);
   const deleteTargetRef = useRef<Asset | null>(null);
@@ -442,7 +444,7 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
         return;
       }
 
-      if ((code === Key.Red || code === Key.Delete) && zoomRef.current === 1) {
+      if (allowDelete && (code === Key.Red || code === Key.Delete) && zoomRef.current === 1) {
         e.preventDefault();
         const target = assets[i];
         if (target) {
@@ -715,7 +717,7 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
                 <span>{quality === 'original' ? 'Original' : 'Transcoded'}</span>
               </button>
             )}
-            {zoom === 1 && (
+            {allowDelete && zoom === 1 && (
               <button
                 class="fs-btn round fs-btn--danger"
                 onClick={() => {

@@ -11,7 +11,8 @@
 // the cross-origin cookie auth path is unavailable. So we fetch them with the
 // Bearer header and turn the response into a blob: object URL (see media.ts).
 
-import { getServer, getAuthHeaders, getAuthQuery, getAuthKind } from '../auth/store';
+import { getServer, getAuthHeaders, getAuthQuery, getAuthKind, getUser } from '../auth/store';
+import { getShowPartners } from '../settings';
 
 export interface LoginResponse {
   accessToken: string;
@@ -292,10 +293,15 @@ async function resolveBucket(
   throw lastErr ?? new Error('bucket request failed');
 }
 
-// Default timeline query: own assets, exclude trashed. Order defaults to newest
-// first; callers pass the user's saved per-section direction.
+// Default timeline query: own + partner-sharing ("Show in timeline") assets,
+// exclude trashed. Order defaults to newest first; callers pass the user's
+// saved per-section direction.
 export async function getTimelineBuckets(order: Order = 'desc'): Promise<TimeBucket[]> {
-  const q = qs({ isTrashed: 'false', order });
+  const q = qs({
+    isTrashed: 'false',
+    withPartners: getShowPartners() ? 'true' : undefined,
+    order,
+  });
   return jsonReq<TimeBucket[]>('/timeline/buckets?' + q);
 }
 
@@ -303,16 +309,20 @@ export async function getBucket(
   timeBucket: string,
   order: Order = 'desc',
 ): Promise<BucketColumns> {
+  const withPartners = getShowPartners() ? 'true' : undefined;
   return resolveBucket(timeBucket, (key) => {
     const q = qs({
       timeBucket: key,
       isTrashed: 'false',
+      withPartners,
       order,
     });
     return jsonReq<BucketColumns>('/timeline/bucket?' + q);
   });
 }
 
+// Note: Immich's TimelineService rejects `withPartners=true` whenever
+// `isFavorite` is specified (HTTP 400), so favorites stay single-user.
 export async function getFavoriteBuckets(order: Order = 'desc'): Promise<TimeBucket[]> {
   const q = qs({ isTrashed: 'false', isFavorite: 'true', order });
   return jsonReq<TimeBucket[]>('/timeline/buckets?' + q);
@@ -381,6 +391,11 @@ interface AssetResponseDto {
   livePhotoVideoId?: string | null;
   thumbhash?: string | null; // null when no thumbnail has been generated yet
   originalFileName?: string;
+  originalMimeType?: string;
+  ownerId?: string;
+  isFavorite?: boolean;
+  isTrashed?: boolean;
+  visibility?: string;
   exifInfo?: { exifImageWidth?: number; exifImageHeight?: number };
 }
 
@@ -391,13 +406,15 @@ function mapAsset(a: AssetResponseDto): import('./assets').Asset {
   return {
     id: a.id,
     isImage,
-    isVideo: !isImage,
+    isVideo: a.type === 'VIDEO',
     duration: a.duration,
     ratio: h > 0 ? w / h : 1,
     createdAt: a.fileCreatedAt || '',
     livePhotoVideoId: a.livePhotoVideoId ?? null,
     thumbhash: a.thumbhash ?? null,
+    isFavorite: a.isFavorite ?? false,
     originalFileName: a.originalFileName,
+    originalMimeType: a.originalMimeType,
   };
 }
 
@@ -429,6 +446,56 @@ export async function searchByType(
   type?: 'IMAGE' | 'VIDEO',
 ): Promise<import('./assets').Asset[]> {
   return metadataSearch(type ? { type } : {});
+}
+
+export interface SearchRandomOptions {
+  size?: number;
+  type?: 'IMAGE' | 'VIDEO';
+  albumIds?: string[];
+}
+
+// Library-wide or album-scoped random assets via POST /api/search/random.
+// In Immich v3, SearchService.searchRandom automatically includes Partner Sharing
+// ("Show in timeline") assets via getUserIdsToSearch (no `withPartners` DTO field).
+export async function searchRandom(
+  opts: SearchRandomOptions = {},
+): Promise<import('./assets').Asset[]> {
+  const body: Record<string, unknown> = {
+    size: opts.size ?? 60,
+    withExif: true,
+    isArchived: false,
+  };
+  if (!opts.albumIds?.length) {
+    body.visibility = 'timeline';
+    body.isVisible = true;
+  }
+  if (opts.type) body.type = opts.type;
+  if (opts.albumIds?.length) body.albumIds = opts.albumIds;
+
+  const items = await jsonReq<AssetResponseDto[]>('/search/random', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+
+  const motionIds = new Set<string>();
+  for (const a of items) {
+    if (a.livePhotoVideoId) motionIds.add(a.livePhotoVideoId);
+  }
+
+  const showPartners = getShowPartners();
+  const myUserId = !showPartners && !opts.albumIds?.length ? getUser()?.userId : undefined;
+
+  return items
+    .filter(
+      (a) =>
+        !a.isTrashed &&
+        a.visibility !== 'hidden' &&
+        a.visibility !== 'locked' &&
+        (!myUserId || !a.ownerId || a.ownerId === myUserId) &&
+        (a.type === 'IMAGE' || a.type === 'VIDEO') &&
+        !motionIds.has(a.id),
+    )
+    .map(mapAsset);
 }
 
 // --- People ---
