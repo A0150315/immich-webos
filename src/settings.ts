@@ -14,6 +14,7 @@ const WALLPAPER_INTERVAL_KEY = 'immich.wallpaperIntervalMs';
 const WALLPAPER_FIT_KEY = 'immich.wallpaperFit';
 const WALLPAPER_QUALITY_KEY = 'immich.wallpaperQuality';
 const WALLPAPER_BRIGHTNESS_KEY = 'immich.wallpaperBrightness';
+const WALLPAPER_AUTO_DIM_KEY = 'immich.wallpaperAutoDimMin';
 
 export type VideoQuality = 'transcoded' | 'original';
 export type WallpaperFit = 'contain' | 'cover';
@@ -21,6 +22,10 @@ export type WallpaperQuality = 'preview' | 'original';
 
 export const WALLPAPER_BRIGHTNESS_LEVELS = [100, 75, 50, 30] as const;
 export type WallpaperBrightness = (typeof WALLPAPER_BRIGHTNESS_LEVELS)[number];
+
+// Minutes of no input before the wallpaper dims itself (0 = Off).
+export const WALLPAPER_AUTO_DIM_MINUTES = [0, 5, 15, 30, 60] as const;
+export type WallpaperAutoDimMinutes = (typeof WALLPAPER_AUTO_DIM_MINUTES)[number];
 
 export const WALLPAPER_INTERVALS: ReadonlyArray<{ labelKey: MessageKey; ms: number }> = [
   { labelKey: 'interval.5s', ms: 5000 },
@@ -171,4 +176,22 @@ export function getWallpaperBrightness(): WallpaperBrightness {
 export function setWallpaperBrightness(level: WallpaperBrightness): void {
   if (level === 100) localStorage.removeItem(WALLPAPER_BRIGHTNESS_KEY);
   else localStorage.setItem(WALLPAPER_BRIGHTNESS_KEY, String(level));
+}
+
+// Idle auto-dim delay. 15 minutes is the default and is not stored; a stored
+// value that is not one of the five presets falls back to it. Matched as a
+// string, not Number(): Number(null) is 0, which would read an unset key as Off.
+const DEFAULT_WALLPAPER_AUTO_DIM_MINUTES: WallpaperAutoDimMinutes = 15;
+
+export function getWallpaperAutoDimMinutes(): WallpaperAutoDimMinutes {
+  const raw = localStorage.getItem(WALLPAPER_AUTO_DIM_KEY);
+  return (
+    WALLPAPER_AUTO_DIM_MINUTES.find((m) => String(m) === raw) ??
+    DEFAULT_WALLPAPER_AUTO_DIM_MINUTES
+  );
+}
+
+export function setWallpaperAutoDimMinutes(mins: WallpaperAutoDimMinutes): void {
+  if (mins === DEFAULT_WALLPAPER_AUTO_DIM_MINUTES) localStorage.removeItem(WALLPAPER_AUTO_DIM_KEY);
+  else localStorage.setItem(WALLPAPER_AUTO_DIM_KEY, String(mins));
 }

@@ -2161,6 +2161,10 @@ select {
   pointer-events: none;
   transition: opacity 260ms ease;
 }
+/* idle auto-dim settles in slowly; the base 260ms above is the wake-up */
+.wp-dimmer--idle {
+  transition: opacity 1.5s ease;
+}
 .wp-player-spin {
   position: absolute;
   inset: 0;

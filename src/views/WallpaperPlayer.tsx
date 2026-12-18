@@ -20,6 +20,7 @@ import {
   WALLPAPER_BRIGHTNESS_LEVELS,
   getWallpaperBrightness,
   setWallpaperBrightness,
+  getWallpaperAutoDimMinutes,
 } from '../settings';
 import { useI18n, formatDate, MessageKey } from '../i18n';
 
@@ -123,6 +124,7 @@ export function WallpaperPlayer({
   const wallpaperQuality = useMemo(() => getWallpaperQuality(), []);
   const allowDelete = useMemo(() => getAllowDelete(), []);
   const [brightness, setBrightness] = useState(getWallpaperBrightness);
+  const autoDimMin = useMemo(() => getWallpaperAutoDimMinutes(), []);
   const [iState, setIState] = useState(() => ({ key: queueKey, idx: 0 }));
   const i = iState.key === queueKey ? iState.idx : 0;
   const setI = useCallback(
@@ -217,6 +219,36 @@ export function WallpaperPlayer({
   // hold off the TV screen saver for as long as the player is open (no-op off
   // webOS); cleanup releases it so the saver resumes on the timeline
   useEffect(() => keepAwake(), []);
+
+  // Idle auto-dim: after autoDimMin without input, settle the wallpaper into its
+  // low-power OLED frame; any key or pointer activity wakes it right back up.
+  const [idleDimmed, setIdleDimmed] = useState(false);
+  const idleTimer = useRef<number | undefined>(undefined);
+  const armIdleDim = useCallback(() => {
+    window.clearTimeout(idleTimer.current);
+    setIdleDimmed(false);
+    if (autoDimMin > 0) {
+      idleTimer.current = window.setTimeout(() => setIdleDimmed(true), autoDimMin * 60_000);
+    }
+  }, [autoDimMin]);
+
+  useEffect(() => {
+    if (autoDimMin <= 0) return;
+    armIdleDim();
+    window.addEventListener('keydown', armIdleDim);
+    window.addEventListener('mousemove', armIdleDim);
+    window.addEventListener('pointerdown', armIdleDim);
+    return () => {
+      window.clearTimeout(idleTimer.current);
+      window.removeEventListener('keydown', armIdleDim);
+      window.removeEventListener('mousemove', armIdleDim);
+      window.removeEventListener('pointerdown', armIdleDim);
+    };
+  }, [autoDimMin, armIdleDim]);
+
+  // A wallpaper already on the lowest 30% preset still steps down to 20%, so
+  // going idle is always visible.
+  const effectiveBrightness = idleDimmed ? (brightness > 30 ? 30 : 20) : brightness;
 
   const keyRef = useRef(0);
   // off-screen full-screen container used to lay out + raster a decoded still at
@@ -1016,9 +1048,10 @@ export function WallpaperPlayer({
       ];
     setWallpaperBrightness(next);
     setBrightness(next);
+    armIdleDim();
     flashPill('brightness', t('player.brightness', { level: next }));
     poke();
-  }, [brightness, flashPill, poke, t]);
+  }, [armIdleDim, brightness, flashPill, poke, t]);
 
   const toggleFavorite = useCallback(async () => {
     const target = assetsRef.current[iRef.current];
@@ -1369,7 +1402,10 @@ export function WallpaperPlayer({
           filter on the <video> breaks webOS's hardware hole-punch plane). Keep it
           after both frames in the DOM — at z 2 it only beats the outgoing layer
           by tree order. */}
-      <div class="wp-dimmer" style={{ opacity: (100 - brightness) / 100 }} />
+      <div
+        class={'wp-dimmer' + (idleDimmed ? ' wp-dimmer--idle' : '')}
+        style={{ opacity: (100 - effectiveBrightness) / 100 }}
+      />
 
       {buffering && (
         <div class="wp-player-spin">

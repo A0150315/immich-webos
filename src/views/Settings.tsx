@@ -21,17 +21,29 @@ import {
   setWallpaperBrightness,
   WALLPAPER_BRIGHTNESS_LEVELS,
   WallpaperBrightness,
+  WALLPAPER_AUTO_DIM_MINUTES,
+  WallpaperAutoDimMinutes,
+  getWallpaperAutoDimMinutes,
+  setWallpaperAutoDimMinutes,
   getVideoQuality,
   setVideoQuality,
   VideoQuality,
   getLivePlay,
   setLivePlay,
 } from '../settings';
-import { useI18n, LocaleSetting } from '../i18n';
+import { useI18n, LocaleSetting, MessageKey } from '../i18n';
 
 interface Props {
   onShowPartnersChanged?: () => void;
 }
+
+const AUTO_DIM_LABELS: Record<WallpaperAutoDimMinutes, MessageKey> = {
+  0: 'common.off',
+  5: 'settings.autoDim5m',
+  15: 'settings.autoDim15m',
+  30: 'settings.autoDim30m',
+  60: 'settings.autoDim60m',
+};
 
 export function Settings({ onShowPartnersChanged }: Props) {
   const { setting: localeSetting, setLocale, t } = useI18n();
@@ -44,6 +56,7 @@ export function Settings({ onShowPartnersChanged }: Props) {
   const [fit, setFitState] = useState<WallpaperFit>(getWallpaperFit);
   const [wpQuality, setWpQualityState] = useState<WallpaperQuality>(getWallpaperQuality);
   const [brightness, setBrightnessState] = useState<WallpaperBrightness>(getWallpaperBrightness);
+  const [autoDimMin, setAutoDimState] = useState<WallpaperAutoDimMinutes>(getWallpaperAutoDimMinutes);
   const [videoQuality, setVideoQualityState] = useState<VideoQuality>(getVideoQuality);
   const [livePlay, setLivePlayState] = useState(getLivePlay);
 
@@ -103,6 +116,11 @@ export function Settings({ onShowPartnersChanged }: Props) {
   const chooseBrightness = (next: WallpaperBrightness) => {
     setWallpaperBrightness(next);
     setBrightnessState(next);
+  };
+
+  const chooseAutoDim = (next: WallpaperAutoDimMinutes) => {
+    setWallpaperAutoDimMinutes(next);
+    setAutoDimState(next);
   };
 
   const chooseVideoQuality = (next: VideoQuality) => {
@@ -327,6 +345,25 @@ export function Settings({ onShowPartnersChanged }: Props) {
                 onClick={() => chooseBrightness(level)}
               >
                 {level}%
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div class="st-row">
+          <div class="st-info">
+            <div class="st-label">{t('settings.autoDim')}</div>
+            <div class="st-hint">{t('settings.autoDimHint')}</div>
+          </div>
+          <div class="st-opts">
+            {WALLPAPER_AUTO_DIM_MINUTES.map((mins) => (
+              <button
+                key={mins}
+                data-focusable
+                class={'st-pill focusable' + (autoDimMin === mins ? ' active' : '')}
+                onClick={() => chooseAutoDim(mins)}
+              >
+                {t(AUTO_DIM_LABELS[mins])}
               </button>
             ))}
           </div>
