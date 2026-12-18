@@ -22,12 +22,14 @@ import {
   getLivePlay,
   setLivePlay,
 } from '../settings';
+import { useI18n, LocaleSetting } from '../i18n';
 
 interface Props {
   onShowPartnersChanged?: () => void;
 }
 
 export function Settings({ onShowPartnersChanged }: Props) {
+  const { setting: localeSetting, setLocale, t } = useI18n();
   const [showPartners, setShowPartnersState] = useState(getShowPartners);
   const [hiddenPartnerIds, setHiddenPartnerIdsState] = useState(getHiddenPartnerIds);
   const [partners, setPartners] = useState<Partner[] | null>(null);
@@ -102,18 +104,43 @@ export function Settings({ onShowPartnersChanged }: Props) {
     setLivePlayState(next);
   };
 
+  const languageOptions: ReadonlyArray<{ value: LocaleSetting; label: string }> = [
+    { value: 'auto', label: t('settings.languageAuto') },
+    { value: 'zh-CN', label: t('settings.languageZhCN') },
+    { value: 'en', label: t('settings.languageEn') },
+  ];
+
   return (
     <div class="st-page">
       <header class="st-head">
-        <h1 class="st-title">Settings</h1>
-        <p class="st-sub">Preferences are saved on this TV.</p>
+        <h1 class="st-title">{t('settings.title')}</h1>
+        <p class="st-sub">{t('settings.subtitle')}</p>
       </header>
 
       <div class="st-list">
         <div class="st-row">
           <div class="st-info">
-            <div class="st-label">Partner Sharing</div>
-            <div class="st-hint">Include partner timeline photos in Photos and Random wallpaper</div>
+            <div class="st-label">{t('settings.language')}</div>
+            <div class="st-hint">{t('settings.languageHint')}</div>
+          </div>
+          <div class="st-opts">
+            {languageOptions.map((opt) => (
+              <button
+                key={opt.value}
+                data-focusable
+                class={'st-pill focusable' + (localeSetting === opt.value ? ' active' : '')}
+                onClick={() => setLocale(opt.value)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div class="st-row">
+          <div class="st-info">
+            <div class="st-label">{t('settings.partnerSharing')}</div>
+            <div class="st-hint">{t('settings.partnerSharingHint')}</div>
           </div>
           <div class="st-opts">
             <button
@@ -121,28 +148,28 @@ export function Settings({ onShowPartnersChanged }: Props) {
               class={'st-pill focusable' + (showPartners ? ' active' : '')}
               onClick={() => chooseShowPartners(true)}
             >
-              On
+              {t('common.on')}
             </button>
             <button
               data-focusable
               class={'st-pill focusable' + (!showPartners ? ' active' : '')}
               onClick={() => chooseShowPartners(false)}
             >
-              Off
+              {t('common.off')}
             </button>
           </div>
         </div>
 
         {showPartners && (
           partnersError ? (
-            <div class="st-note">Couldn't load partner sharing list.</div>
+            <div class="st-note">{t('settings.partnersLoadError')}</div>
           ) : partners === null ? (
-            <div class="st-note">Loading partners…</div>
+            <div class="st-note">{t('settings.partnersLoading')}</div>
           ) : timelinePartners.length === 0 ? (
             <div class="st-note">
               {partners.length === 0
-                ? 'No partners are sharing photos with this account.'
-                : 'No partners have "Show in timeline" enabled in Immich.'}
+                ? t('settings.noPartners')
+                : t('settings.noTimelinePartners')}
             </div>
           ) : (
             timelinePartners.map((p) => {
@@ -151,7 +178,7 @@ export function Settings({ onShowPartnersChanged }: Props) {
               return (
                 <div class="st-row st-subrow" key={p.id}>
                   <div class="st-info">
-                    <div class="st-label">Show {displayName}'s photos</div>
+                    <div class="st-label">{t('settings.showPartnerPhotos', { name: displayName })}</div>
                     {p.email && p.email !== displayName && <div class="st-hint">{p.email}</div>}
                   </div>
                   <div class="st-opts">
@@ -160,14 +187,14 @@ export function Settings({ onShowPartnersChanged }: Props) {
                       class={'st-pill focusable' + (enabled ? ' active' : '')}
                       onClick={() => choosePartnerVisible(p.id, true)}
                     >
-                      On
+                      {t('common.on')}
                     </button>
                     <button
                       data-focusable
                       class={'st-pill focusable' + (!enabled ? ' active' : '')}
                       onClick={() => choosePartnerVisible(p.id, false)}
                     >
-                      Off
+                      {t('common.off')}
                     </button>
                   </div>
                 </div>
@@ -178,8 +205,8 @@ export function Settings({ onShowPartnersChanged }: Props) {
 
         <div class="st-row">
           <div class="st-info">
-            <div class="st-label">Allow Remote Delete</div>
-            <div class="st-hint">Show Move to Trash button and Red / Delete remote shortcut</div>
+            <div class="st-label">{t('settings.allowDelete')}</div>
+            <div class="st-hint">{t('settings.allowDeleteHint')}</div>
           </div>
           <div class="st-opts">
             <button
@@ -187,22 +214,22 @@ export function Settings({ onShowPartnersChanged }: Props) {
               class={'st-pill focusable' + (allowDelete ? ' active' : '')}
               onClick={() => chooseAllowDelete(true)}
             >
-              On
+              {t('common.on')}
             </button>
             <button
               data-focusable
               class={'st-pill focusable' + (!allowDelete ? ' active' : '')}
               onClick={() => chooseAllowDelete(false)}
             >
-              Off
+              {t('common.off')}
             </button>
           </div>
         </div>
 
         <div class="st-row">
           <div class="st-info">
-            <div class="st-label">Slideshow Interval</div>
-            <div class="st-hint">Time each photo stays on screen in Wallpaper</div>
+            <div class="st-label">{t('settings.slideshowInterval')}</div>
+            <div class="st-hint">{t('settings.slideshowIntervalHint')}</div>
           </div>
           <div class="st-opts">
             {WALLPAPER_INTERVALS.map((s) => (
@@ -212,7 +239,7 @@ export function Settings({ onShowPartnersChanged }: Props) {
                 class={'st-pill focusable' + (intervalMs === s.ms ? ' active' : '')}
                 onClick={() => chooseInterval(s.ms)}
               >
-                {s.label}
+                {t(s.labelKey)}
               </button>
             ))}
           </div>
@@ -220,8 +247,8 @@ export function Settings({ onShowPartnersChanged }: Props) {
 
         <div class="st-row">
           <div class="st-info">
-            <div class="st-label">Slideshow Fit</div>
-            <div class="st-hint">Contain shows the whole frame; Cover fills the screen</div>
+            <div class="st-label">{t('settings.slideshowFit')}</div>
+            <div class="st-hint">{t('settings.slideshowFitHint')}</div>
           </div>
           <div class="st-opts">
             <button
@@ -229,22 +256,22 @@ export function Settings({ onShowPartnersChanged }: Props) {
               class={'st-pill focusable' + (fit === 'contain' ? ' active' : '')}
               onClick={() => chooseFit('contain')}
             >
-              Contain
+              {t('settings.fitContain')}
             </button>
             <button
               data-focusable
               class={'st-pill focusable' + (fit === 'cover' ? ' active' : '')}
               onClick={() => chooseFit('cover')}
             >
-              Cover
+              {t('settings.fitCover')}
             </button>
           </div>
         </div>
 
         <div class="st-row">
           <div class="st-info">
-            <div class="st-label">Slideshow Image Quality</div>
-            <div class="st-hint">Original with HEIC/RAW fallback, or fast preview JPEG</div>
+            <div class="st-label">{t('settings.slideshowQuality')}</div>
+            <div class="st-hint">{t('settings.slideshowQualityHint')}</div>
           </div>
           <div class="st-opts">
             <button
@@ -252,22 +279,22 @@ export function Settings({ onShowPartnersChanged }: Props) {
               class={'st-pill focusable' + (wpQuality === 'original' ? ' active' : '')}
               onClick={() => chooseWpQuality('original')}
             >
-              Original
+              {t('quality.original')}
             </button>
             <button
               data-focusable
               class={'st-pill focusable' + (wpQuality === 'preview' ? ' active' : '')}
               onClick={() => chooseWpQuality('preview')}
             >
-              Preview
+              {t('quality.preview')}
             </button>
           </div>
         </div>
 
         <div class="st-row">
           <div class="st-info">
-            <div class="st-label">Video Stream Quality</div>
-            <div class="st-hint">Default stream for fullscreen video playback</div>
+            <div class="st-label">{t('settings.videoQuality')}</div>
+            <div class="st-hint">{t('settings.videoQualityHint')}</div>
           </div>
           <div class="st-opts">
             <button
@@ -275,22 +302,22 @@ export function Settings({ onShowPartnersChanged }: Props) {
               class={'st-pill focusable' + (videoQuality === 'transcoded' ? ' active' : '')}
               onClick={() => chooseVideoQuality('transcoded')}
             >
-              Transcoded
+              {t('quality.transcoded')}
             </button>
             <button
               data-focusable
               class={'st-pill focusable' + (videoQuality === 'original' ? ' active' : '')}
               onClick={() => chooseVideoQuality('original')}
             >
-              Original
+              {t('quality.original')}
             </button>
           </div>
         </div>
 
         <div class="st-row">
           <div class="st-info">
-            <div class="st-label">Live Photos Autoplay</div>
-            <div class="st-hint">Automatically play motion clips in the fullscreen viewer</div>
+            <div class="st-label">{t('settings.livePlay')}</div>
+            <div class="st-hint">{t('settings.livePlayHint')}</div>
           </div>
           <div class="st-opts">
             <button
@@ -298,14 +325,14 @@ export function Settings({ onShowPartnersChanged }: Props) {
               class={'st-pill focusable' + (livePlay ? ' active' : '')}
               onClick={() => chooseLivePlay(true)}
             >
-              On
+              {t('common.on')}
             </button>
             <button
               data-focusable
               class={'st-pill focusable' + (!livePlay ? ' active' : '')}
               onClick={() => chooseLivePlay(false)}
             >
-              Off
+              {t('common.off')}
             </button>
           </div>
         </div>

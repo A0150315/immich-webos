@@ -20,11 +20,14 @@ import { WallpaperPlayer } from './WallpaperPlayer';
 import { aimAtFaces } from './faceCrop';
 import { EmptyState } from '../components/EmptyState';
 import { Key } from '../nav/keys';
+import { useI18n, MessageKey, TranslateParams } from '../i18n';
 
 interface Collection {
   id: string;
   label: string;
-  hint: string;
+  labelKey?: MessageKey;
+  hintKey?: MessageKey;
+  assetCount?: number;
   icon: IconName;
   // `type` drives the fast hero/cover sample (metadata search); `filter` is
   // applied to the buckets the player streams from.
@@ -45,10 +48,24 @@ interface Collection {
 const RANDOM_BATCH_SIZE = 60;
 
 const COLLECTIONS: Collection[] = [
-  { id: 'random', label: 'Random', hint: 'Photos & videos across your whole library', icon: 'shuffle', filter: () => true },
-  { id: 'photos', label: 'Photos', hint: 'All photos', icon: 'wallpaper', type: 'IMAGE', filter: (a) => a.isImage },
-  { id: 'videos', label: 'Videos', hint: 'All videos', icon: 'playCircle', type: 'VIDEO', filter: (a) => a.isVideo },
+  { id: 'random', label: 'Random', labelKey: 'wallpaper.randomLabel', hintKey: 'wallpaper.randomHint', icon: 'shuffle', filter: () => true },
+  { id: 'photos', label: 'Photos', labelKey: 'wallpaper.photosLabel', hintKey: 'wallpaper.photosHint', icon: 'wallpaper', type: 'IMAGE', filter: (a) => a.isImage },
+  { id: 'videos', label: 'Videos', labelKey: 'wallpaper.videosLabel', hintKey: 'wallpaper.videosHint', icon: 'playCircle', type: 'VIDEO', filter: (a) => a.isVideo },
 ];
+
+function collectionLabel(c: Collection, t: (key: MessageKey, params?: TranslateParams) => string): string {
+  return c.labelKey ? t(c.labelKey) : c.label;
+}
+
+function collectionHint(c: Collection, t: (key: MessageKey, params?: TranslateParams) => string): string {
+  if (c.hintKey) return t(c.hintKey);
+  if (c.assetCount !== undefined) {
+    return t(c.assetCount === 1 ? 'wallpaper.albumHintOne' : 'wallpaper.albumHintOther', {
+      count: c.assetCount,
+    });
+  }
+  return '';
+}
 
 // LEFT_INSET is where the selected tile is pinned: the shelf's left padding, so
 // it lines up under the "Choose a source" title (must match .wp-shelf
@@ -69,6 +86,7 @@ interface Props {
 // below. Selecting a tile gathers that collection and launches the fullscreen
 // slideshow directly.
 export function Wallpaper({ backRef, onFullscreen }: Props) {
+  const { t, locale } = useI18n();
   // Fixed timeline sources first, then one tile per album (loaded async). Albums
   // play oldest-first (order 'asc'); photos are images only.
   const [collections, setCollections] = useState<Collection[]>(COLLECTIONS);
@@ -158,7 +176,7 @@ export function Wallpaper({ backRef, onFullscreen }: Props) {
           .map((a) => ({
             id: 'album:' + a.id,
             label: a.albumName,
-            hint: `Album • ${a.assetCount} ${a.assetCount === 1 ? 'item' : 'items'}`,
+            assetCount: a.assetCount,
             icon: 'albums' as IconName,
             filter: (asset: Asset) => asset.isImage,
             albumId: a.id,
@@ -443,7 +461,7 @@ export function Wallpaper({ backRef, onFullscreen }: Props) {
     <div class="wp" ref={homeRef}>
       <Hero collection={focused} paused={!!player} />
       <div class="wp-shelf">
-        <h2 class="wp-shelf-title">Choose a source</h2>
+        <h2 class="wp-shelf-title">{t('wallpaper.chooseSource')}</h2>
         <div class="wp-tiles">
           <div class="wp-track" ref={trackRef} onTransitionEnd={onTrackTransitionEnd}>
           {Array.from({ length: n * 3 }, (_, r) => {
@@ -470,15 +488,22 @@ export function Wallpaper({ backRef, onFullscreen }: Props) {
       {preparing && (
         <div class="wp-prep">
           <div class="fs-spinner" />
-          <div class="wp-prep-text">Preparing {preparing.label}…</div>
+          <div class="wp-prep-text">
+            {t('wallpaper.preparing', { source: collectionLabel(preparing, t) })}
+          </div>
         </div>
       )}
 
       {emptySource && (
         <div class="wp-prep">
           <EmptyState
-            title={`No ${emptySource.label.toLowerCase()} to show`}
-            hint="Add photos or videos to your Immich library to use them as wallpaper."
+            title={t('wallpaper.emptyTitle', {
+              source:
+                emptySource.labelKey && locale === 'en'
+                  ? collectionLabel(emptySource, t).toLowerCase()
+                  : collectionLabel(emptySource, t),
+            })}
+            hint={t('wallpaper.emptyHint')}
           />
         </div>
       )}
@@ -622,6 +647,7 @@ async function primeHeroes(collections: Collection[]): Promise<void> {
 // compressed blobs. Rotating swaps the next preview into the hidden layer and
 // crossfades to it.
 function Hero({ collection, paused }: { collection: Collection; paused: boolean }) {
+  const { t } = useI18n();
   const [, force] = useState(0);
   const [idx, setIdx] = useState(0);
   const st = heroState(collection.id);
@@ -690,10 +716,10 @@ function Hero({ collection, paused }: { collection: Collection; paused: boolean 
       <div class="wp-hero-meta">
         <div class="wp-hero-kicker">
           <Icon name="wallpaper" size={22} />
-          <span>Wallpaper</span>
+          <span>{t('nav.wallpaper')}</span>
         </div>
-        <h1 class="wp-hero-title">{collection.label}</h1>
-        <p class="wp-hero-hint">{collection.hint}</p>
+        <h1 class="wp-hero-title">{collectionLabel(collection, t)}</h1>
+        <p class="wp-hero-hint">{collectionHint(collection, t)}</p>
       </div>
     </div>
   );
@@ -717,6 +743,7 @@ function CollectionTile({
   onKeyDown?: (e: KeyboardEvent) => void;
   onOpen: () => void;
 }) {
+  const { t } = useI18n();
   const [cover, setCover] = useState<string | null>(null);
   const [, force] = useState(0);
   const [idx, setIdx] = useState(0);
@@ -799,7 +826,7 @@ function CollectionTile({
         <Icon name={collection.icon} size={22} />
       </span>
       <span class="wp-tile-label">
-        <span class="wp-tile-label-text">{collection.label}</span>
+        <span class="wp-tile-label-text">{collectionLabel(collection, t)}</span>
       </span>
     </button>
   );

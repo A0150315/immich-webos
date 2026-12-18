@@ -6,6 +6,7 @@ import { useRemote } from '../nav/useRemote';
 import { Key } from '../nav/keys';
 import { Icon } from '../components/Icon';
 import { UserInitial } from '../components/UserInitial';
+import { useI18n } from '../i18n';
 
 interface Props {
   anchor: HTMLElement; // the sidebar user row it pops out from
@@ -33,6 +34,7 @@ export function AccountPill({
   onProfileChanged,
   onAddAccount,
 }: Props) {
+  const { t } = useI18n();
   // Snapshot once: pick() activates the new profile before the reload, and a
   // live read would then re-render the pill with the old account swapped in.
   const [profiles] = useState(() => {
@@ -110,7 +112,7 @@ export function AccountPill({
           data-noautofocus
           class="pill-item pill-add focusable"
           onClick={onAddAccount}
-          aria-label="Add account"
+          aria-label={t('accounts.addAccount')}
         >
           <span class="pill-add-ring">
             <Icon name="add" size={24} />

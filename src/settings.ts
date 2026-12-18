@@ -1,3 +1,5 @@
+import type { MessageKey } from './i18n';
+
 // Small persisted UI preferences. webOS web apps have a normal localStorage
 // that survives app restarts (same store the auth state uses).
 
@@ -16,13 +18,13 @@ export type VideoQuality = 'transcoded' | 'original';
 export type WallpaperFit = 'contain' | 'cover';
 export type WallpaperQuality = 'preview' | 'original';
 
-export const WALLPAPER_INTERVALS = [
-  { label: '5s', ms: 5000 },
-  { label: '10s', ms: 10000 },
-  { label: '30s', ms: 30000 },
-  { label: '5m', ms: 300000 },
-  { label: '10m', ms: 600000 },
-] as const;
+export const WALLPAPER_INTERVALS: ReadonlyArray<{ labelKey: MessageKey; ms: number }> = [
+  { labelKey: 'interval.5s', ms: 5000 },
+  { labelKey: 'interval.10s', ms: 10000 },
+  { labelKey: 'interval.30s', ms: 30000 },
+  { labelKey: 'interval.5m', ms: 300000 },
+  { labelKey: 'interval.10m', ms: 600000 },
+];
 export const DEFAULT_WALLPAPER_INTERVAL_MS = 30000;
 
 // Preferred video stream quality. Defaults to transcoded (lighter for the TV);

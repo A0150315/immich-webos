@@ -14,6 +14,7 @@ import {
   getOverlayHidden,
   getAllowDelete,
 } from '../settings';
+import { useI18n } from '../i18n';
 
 interface Props {
   assets: Asset[];
@@ -59,6 +60,7 @@ function clampPan(x: number, y: number, z: number): { x: number; y: number } {
 // On-screen buttons are clickable with the LG magic-remote pointer; the d-pad
 // keeps fixed media semantics rather than moving focus between buttons.
 export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAssetDeleted }: Props) {
+  const { t } = useI18n();
   const [deletedIds, setDeletedIds] = useState<Set<string>>(() => new Set());
   const assets = assetsProp.filter((a) => !deletedIds.has(a.id));
   const allowDelete = getAllowDelete();
@@ -67,6 +69,8 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
   const deleteTargetRef = useRef<Asset | null>(null);
   deleteTargetRef.current = deleteTarget;
   const [deleting, setDeleting] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<number | undefined>(undefined);
   const [imgSrc, setImgSrc] = useState<string | null>(null);
   const [imgReady, setImgReady] = useState(false);
   const [thumbSrc, setThumbSrc] = useState<string | null>(null);
@@ -164,6 +168,13 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
     });
   }, [replayMotion, endMotion]);
   useEffect(() => () => window.clearTimeout(motionFadeTimer.current), []);
+  useEffect(() => () => window.clearTimeout(toastTimer.current), []);
+
+  const flashToast = useCallback((msg: string) => {
+    setToast(msg);
+    window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), 2400);
+  }, []);
 
   // fire onNearEnd when within 5 of the end so the grid prefetches the next bucket
   useEffect(() => {
@@ -587,7 +598,7 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
       {/* media */}
       {isVideo ? (
         videoErr && quality === 'original' ? (
-          <div class="msg error">This video format is not supported on this TV.</div>
+          <div class="msg error">{t('viewer.videoUnsupported')}</div>
         ) : (
           <video
             ref={videoRef}
@@ -695,9 +706,9 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
         <div class="fs-top">
           {/* hide Back while zoomed so the d-pad/pointer drive the zoom */}
           {zoom === 1 && (
-            <button class="fs-btn" onClick={() => onClose(i)} title="Back to grid">
+            <button class="fs-btn" onClick={() => onClose(i)} title={t('viewer.backToGrid')}>
               <Icon name="back" size={28} />
-              <span>Back</span>
+              <span>{t('viewer.back')}</span>
             </button>
           )}
           <div class="fs-top-right">
@@ -706,15 +717,15 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
               <button
                 class={'fs-btn round' + (livePlay ? ' active' : '')}
                 onClick={toggleLivePlay}
-                title={livePlay ? 'Live play on' : 'Live play off'}
+                title={livePlay ? t('viewer.livePlayOn') : t('viewer.livePlayOff')}
               >
                 <Icon name="live" size={28} />
               </button>
             )}
             {isVideo && (
-              <button class="fs-btn" onClick={cycleQuality} title="Video quality">
+              <button class="fs-btn" onClick={cycleQuality} title={t('viewer.videoQuality')}>
                 <Icon name="hd" size={26} />
-                <span>{quality === 'original' ? 'Original' : 'Transcoded'}</span>
+                <span>{quality === 'original' ? t('quality.original') : t('quality.transcoded')}</span>
               </button>
             )}
             {allowDelete && zoom === 1 && (
@@ -727,7 +738,7 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
                     setDeleteTarget(target);
                   }
                 }}
-                title="Move to trash"
+                title={t('player.moveToTrash')}
               >
                 <Icon name="trash" size={24} />
               </button>
@@ -737,12 +748,12 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
 
         {/* side nav arrows — hidden while zoomed (arrows pan the photo) */}
         {zoom === 1 && !atStart && (
-          <button class="fs-arrow left" onClick={() => go(-1)} title="Previous">
+          <button class="fs-arrow left" onClick={() => go(-1)} title={t('viewer.previous')}>
             <Icon name="chevronLeft" size={48} />
           </button>
         )}
         {zoom === 1 && !atEnd && (
-          <button class="fs-arrow right" onClick={() => go(1)} title="Next">
+          <button class="fs-arrow right" onClick={() => go(1)} title={t('viewer.next')}>
             <Icon name="chevronRight" size={48} />
           </button>
         )}
@@ -771,12 +782,13 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
           </div>
         )}
       </div>
+      {toast && <div class="toast">{toast}</div>}
       {deleteTarget && (
         <ConfirmDialog
-          title="Move to trash?"
-          message="You can restore it from Immich Trash within 30 days."
-          confirmLabel="Move to Trash"
-          cancelLabel="Cancel"
+          title={t('trash.title')}
+          message={t('trash.message')}
+          confirmLabel={t('trash.confirm')}
+          cancelLabel={t('common.cancel')}
           destructive
           defaultFocus="cancel"
           onConfirm={async () => {
@@ -803,6 +815,7 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
             } catch {
               setDeleteTarget(null);
               setDeleting(false);
+              flashToast(t('player.deleteError'));
             }
           }}
           onCancel={() => setDeleteTarget(null)}

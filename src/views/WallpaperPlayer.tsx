@@ -17,6 +17,7 @@ import {
   getWallpaperQuality,
   getAllowDelete,
 } from '../settings';
+import { useI18n, formatDate, MessageKey } from '../i18n';
 
 interface Props {
   assets: Asset[];
@@ -50,11 +51,11 @@ function needsPreviewOnly(a: Asset): boolean {
 const HIDE_MS = 3000;
 const BAR_IDLE_MS = 8000; // hide the focused bar after this long with no input
 const CAPTION_DELAY_MS = 1000; // location/date animate in this long after a transition
-const GENRES = [
-  { label: 'Ambient', tag: 'ambient' },
-  { label: 'Lofi', tag: 'lofi' },
-  { label: 'Jazz', tag: 'jazz' },
-  { label: 'Classical', tag: 'classical' },
+const GENRES: ReadonlyArray<{ labelKey: MessageKey; tag: string }> = [
+  { labelKey: 'wallpaper.genreAmbient', tag: 'ambient' },
+  { labelKey: 'wallpaper.genreLofi', tag: 'lofi' },
+  { labelKey: 'wallpaper.genreJazz', tag: 'jazz' },
+  { labelKey: 'wallpaper.genreClassical', tag: 'classical' },
 ];
 const WINDOW = 2; // stills prefetched ahead at original quality (TV bandwidth/RAM)
 const MAX_GEO_CACHE = 300;
@@ -110,6 +111,7 @@ export function WallpaperPlayer({
   onShuffleChange,
   onAssetDeleted,
 }: Props) {
+  const { t } = useI18n();
   const wallpaperFit = useMemo(() => getWallpaperFit(), []);
   const wallpaperQuality = useMemo(() => getWallpaperQuality(), []);
   const allowDelete = useMemo(() => getAllowDelete(), []);
@@ -176,7 +178,7 @@ export function WallpaperPlayer({
   metaRef.current = meta;
   // pre-geocoded results keyed by asset id so transitions can compare old vs new
   // meta before the new image shows, clearing the caption only when it changes.
-  const geoCache = useRef(new Map<string, { loc: string | null; date: string }>());
+  const geoCache = useRef(new Map<string, { loc: string | null }>());
   // the asset of the frame currently ON SCREEN (in the visible layer). The caption
   // keys off THIS, not the target index, so it only appears once the image has
   // actually loaded and been revealed — never over a still-loading frame.
@@ -627,7 +629,6 @@ export function WallpaperPlayer({
 
   const prefetchGeoFor = useCallback((a: Asset) => {
     if (geoCache.current.has(a.id)) return;
-    const date = fmtDate(a.createdAt);
     getAssetLocation(a.id)
       .then((r) => {
         const parts = [r.city, r.state, r.country].filter(Boolean) as string[];
@@ -635,12 +636,12 @@ export function WallpaperPlayer({
         setBounded(
           geoCache.current,
           a.id,
-          { loc: deduped.length ? deduped.join(', ') : null, date },
+          { loc: deduped.length ? deduped.join(', ') : null },
           MAX_GEO_CACHE,
         );
       })
       .catch(() => {
-        setBounded(geoCache.current, a.id, { loc: null, date }, MAX_GEO_CACHE);
+        setBounded(geoCache.current, a.id, { loc: null }, MAX_GEO_CACHE);
       });
   }, []);
 
@@ -778,12 +779,13 @@ export function WallpaperPlayer({
 
     const cached = geoCache.current.get(shownAsset.id);
     if (cached) {
+      const nextMeta = { loc: cached.loc, date };
       // We already know the new meta. Clear the old caption now only when the
       // content is actually changing — same place/date stays visible throughout.
-      const newKey = `${cached.loc ?? ''}|${cached.date}`;
+      const newKey = `${nextMeta.loc ?? ''}|${nextMeta.date}`;
       const curKey = `${metaRef.current.loc ?? ''}|${metaRef.current.date}`;
       if (newKey !== curKey) setMeta({ loc: null, date: '' });
-      const t = window.setTimeout(() => { if (alive) setMeta(cached); }, CAPTION_DELAY_MS);
+      const t = window.setTimeout(() => { if (alive) setMeta(nextMeta); }, CAPTION_DELAY_MS);
       return () => { alive = false; window.clearTimeout(t); };
     }
 
@@ -795,9 +797,8 @@ export function WallpaperPlayer({
     let delayed = false;
     const commit = () => {
       if (alive && resolved && delayed) {
-        const result = { loc, date };
-        setBounded(geoCache.current, shownAsset.id, result, MAX_GEO_CACHE);
-        setMeta(result);
+        setBounded(geoCache.current, shownAsset.id, { loc }, MAX_GEO_CACHE);
+        setMeta({ loc, date });
       }
     };
     const t = window.setTimeout(() => { delayed = true; commit(); }, CAPTION_DELAY_MS);
@@ -887,7 +888,7 @@ export function WallpaperPlayer({
   const focusGenreBtn = useCallback((delta: number) => walk(genreBtns(), delta), []);
   const focusMusicBtn = useCallback(() => {
     barRef.current
-      ?.querySelector<HTMLButtonElement>('button[title="Background music"]')
+      ?.querySelector<HTMLButtonElement>('button[data-music-btn]')
       ?.focus();
   }, []);
 
@@ -965,15 +966,15 @@ export function WallpaperPlayer({
         setI(0);
       }
       setPaused(wasPausedBeforeDeleteRef.current);
-      flashPill('trash', 'Moved to trash');
+      flashPill('trash', t('player.movedToTrash'));
       onAssetDeleted?.(target.id);
     } catch {
       setDeleteTarget(null);
       setDeleting(false);
       setPaused(wasPausedBeforeDeleteRef.current);
-      flashPill('error', "Couldn't delete (check permissions)");
+      flashPill('error', t('player.deleteError'));
     }
-  }, [assets.length, deleting, flashPill, onAssetDeleted, onExit]);
+  }, [assets.length, deleting, flashPill, onAssetDeleted, onExit, t]);
 
   // --- background music ---
   const loadGenre = useCallback(async (tag: string) => {
@@ -1100,7 +1101,7 @@ export function WallpaperPlayer({
         e.preventDefault();
         setPaused((p) => {
           const next = !p;
-          flashPill(next ? 'paused' : 'playing', next ? 'Paused' : 'Playing');
+          flashPill(next ? 'paused' : 'playing', t(next ? 'player.paused' : 'player.playing'));
           return next;
         });
       } else if (allowDelete && (code === Key.Red || code === Key.Delete)) {
@@ -1110,7 +1111,7 @@ export function WallpaperPlayer({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [allowDelete, advance, onExit, poke, flashPill, enterBar, leaveBar, focusBarBtn, focusGenreBtn, focusMusicBtn, requestDelete]);
+  }, [allowDelete, advance, onExit, poke, flashPill, enterBar, leaveBar, focusBarBtn, focusGenreBtn, focusMusicBtn, requestDelete, t]);
 
   if (!asset) return null;
 
@@ -1216,7 +1217,7 @@ export function WallpaperPlayer({
                     class={'wp-speed-btn' + (g.tag === genre ? ' active' : '')}
                     onClick={() => selectGenre(g.tag)}
                   >
-                    {g.label}
+                    {t(g.labelKey)}
                   </button>
                 ))}
               </div>
@@ -1225,14 +1226,15 @@ export function WallpaperPlayer({
               <span class="wp-music-name">{stations[stIdx].name}</span>
             )}
             {musicOn && stations.length > 1 && (
-              <button class="wp-icon-btn" onClick={nextStation} title="Next station">
+              <button class="wp-icon-btn" onClick={nextStation} title={t('player.nextStation')}>
                 <Icon name="skipNext" size={22} />
               </button>
             )}
             <button
+              data-music-btn
               class={'wp-icon-btn' + (musicOn ? ' active' : '')}
               onClick={toggleMusic}
-              title="Background music"
+              title={t('player.backgroundMusic')}
             >
               <Icon name="music" size={22} />
             </button>
@@ -1249,7 +1251,7 @@ export function WallpaperPlayer({
                     poke();
                   }}
                 >
-                  {s.label}
+                  {t(s.labelKey)}
                 </button>
               ))}
             </div>
@@ -1257,7 +1259,7 @@ export function WallpaperPlayer({
           <button
             class={'wp-icon-btn' + (mode === 'videos' ? ' wp-shuffle' : '') + (shuffle ? ' active' : '')}
             onClick={() => { toggleShuffle(); poke(); }}
-            title="Shuffle"
+            title={t('player.shuffle')}
           >
             <Icon name="shuffle" size={22} />
           </button>
@@ -1266,7 +1268,7 @@ export function WallpaperPlayer({
             <button
               class="wp-icon-btn wp-icon-btn--danger"
               onClick={() => { requestDelete(); }}
-              title="Move to trash"
+              title={t('player.moveToTrash')}
             >
               <Icon name="trash" size={22} />
             </button>
@@ -1288,10 +1290,10 @@ export function WallpaperPlayer({
       </div>
       {deleteTarget && (
         <ConfirmDialog
-          title="Move to trash?"
-          message="You can restore it from Immich Trash within 30 days."
-          confirmLabel="Move to Trash"
-          cancelLabel="Cancel"
+          title={t('trash.title')}
+          message={t('trash.message')}
+          confirmLabel={t('trash.confirm')}
+          cancelLabel={t('common.cancel')}
           destructive
           defaultFocus="cancel"
           onConfirm={confirmDelete}
@@ -1317,8 +1319,5 @@ function decodeStill(src: string): Promise<HTMLImageElement> {
 }
 
 function fmtDate(iso: string): string {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return '';
-  return d.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+  return formatDate(iso, { year: 'numeric', month: 'long', day: 'numeric' });
 }

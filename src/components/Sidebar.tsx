@@ -4,6 +4,7 @@ import { UserInitial } from './UserInitial';
 import { IconName } from './icons';
 import { ImmichLogo } from './ImmichLogo';
 import { isWebOS, checkForUpdate } from '../api/localRelay';
+import { useI18n, MessageKey } from '../i18n';
 import pkg from '../../package.json';
 
 const APP_VERSION = 'v' + pkg.version;
@@ -12,17 +13,17 @@ export type Route = 'timeline' | 'albums' | 'favorites' | 'search' | 'wallpaper'
 
 interface Item {
   route: Route;
-  label: string;
+  labelKey: MessageKey;
   icon: IconName;
 }
 
 const ITEMS: Item[] = [
-  { route: 'timeline', label: 'Photos', icon: 'photos' },
-  { route: 'search', label: 'Search', icon: 'search' },
-  { route: 'albums', label: 'Albums', icon: 'albums' },
-  { route: 'favorites', label: 'Favorites', icon: 'favorite' },
-  { route: 'wallpaper', label: 'Wallpaper', icon: 'wallpaper' },
-  { route: 'settings', label: 'Settings', icon: 'settings' },
+  { route: 'timeline', labelKey: 'nav.photos', icon: 'photos' },
+  { route: 'search', labelKey: 'nav.search', icon: 'search' },
+  { route: 'albums', labelKey: 'nav.albums', icon: 'albums' },
+  { route: 'favorites', labelKey: 'nav.favorites', icon: 'favorite' },
+  { route: 'wallpaper', labelKey: 'nav.wallpaper', icon: 'wallpaper' },
+  { route: 'settings', labelKey: 'nav.settings', icon: 'settings' },
 ];
 
 interface Props {
@@ -52,7 +53,7 @@ interface Props {
 // Focusability: the nav buttons join d-pad navigation (data-focusable +
 // data-sidebar) ONLY while open, so the collapsed strip stays out of the grid's
 // focus order. Collapsed, they remain pointer-clickable (magic remote).
-type UpdateStatus = 'idle' | 'checking' | 'upToDate' | 'installing' | 'error';
+type UpdateStatus = 'idle' | 'checking' | 'upToDate' | 'available' | 'error';
 
 export function Sidebar({
   open,
@@ -65,30 +66,40 @@ export function Sidebar({
   onAccountsHover,
   onAccountsLeave,
 }: Props) {
+  const { t } = useI18n();
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>('idle');
-  const [updateLabel, setUpdateLabel] = useState(APP_VERSION);
+  const [updateDetail, setUpdateDetail] = useState('');
+
+  const updateLabel =
+    updateStatus === 'checking'
+      ? t('sidebar.checkingUpdate')
+      : updateStatus === 'upToDate'
+        ? t('sidebar.upToDate')
+        : updateStatus === 'available'
+          ? t('sidebar.updateAvailable', { version: updateDetail })
+          : updateStatus === 'error'
+            ? updateDetail
+            : APP_VERSION;
 
   const handleUpdate = async () => {
     if (updateStatus === 'checking') return;
     setUpdateStatus('checking');
-    setUpdateLabel('Checking...');
+    setUpdateDetail('');
     const result = await checkForUpdate();
     if ('error' in result) {
-      setUpdateLabel(result.error.slice(0, 28));
+      setUpdateDetail(result.error.slice(0, 28));
       setUpdateStatus('error');
-      setTimeout(() => { setUpdateStatus('idle'); setUpdateLabel(APP_VERSION); }, 4000);
+      setTimeout(() => { setUpdateStatus('idle'); setUpdateDetail(''); }, 4000);
     } else if ('upToDate' in result) {
-      setUpdateLabel('Up to date');
       setUpdateStatus('upToDate');
-      setTimeout(() => { setUpdateStatus('idle'); setUpdateLabel(APP_VERSION); }, 3000);
+      setTimeout(() => { setUpdateStatus('idle'); setUpdateDetail(''); }, 3000);
     } else {
       if (result.latestVersion === pkg.version) {
-        setUpdateLabel('Up to date');
         setUpdateStatus('upToDate');
-        setTimeout(() => { setUpdateStatus('idle'); setUpdateLabel(APP_VERSION); }, 3000);
+        setTimeout(() => { setUpdateStatus('idle'); setUpdateDetail(''); }, 3000);
       } else {
-        setUpdateLabel('v' + result.latestVersion + ' available');
-        setUpdateStatus('upToDate');
+        setUpdateDetail(result.latestVersion);
+        setUpdateStatus('available');
       }
     }
   };
@@ -146,7 +157,7 @@ export function Sidebar({
               onClick={() => onNavigate(it.route)}
             >
               <Icon name={it.icon} size={26} />
-              <span class="rail-label">{it.label}</span>
+              <span class="rail-label">{t(it.labelKey)}</span>
             </button>
           ))}
         </nav>
@@ -161,12 +172,12 @@ export function Sidebar({
             onMouseLeave={onAccountsLeave}
           >
             {userId ? <UserInitial id={userId} name={userName} /> : <Icon name="account" size={26} />}
-            <span class="rail-label">{userName || 'Account'}</span>
+            <span class="rail-label">{userName || t('sidebar.account')}</span>
           </button>
           {isWebOS() && (
             <button
               {...navAttrs}
-              class={'rail-item focusable' + (updateStatus === 'error' ? ' rail-item--error' : updateStatus === 'upToDate' ? ' rail-item--ok' : '')}
+              class={'rail-item focusable' + (updateStatus === 'error' ? ' rail-item--error' : (updateStatus === 'upToDate' || updateStatus === 'available') ? ' rail-item--ok' : '')}
               onClick={handleUpdate}
             >
               <Icon name="update" size={26} />
@@ -179,7 +190,7 @@ export function Sidebar({
             onClick={onLogout}
           >
             <Icon name="logout" size={26} />
-            <span class="rail-label">Sign out</span>
+            <span class="rail-label">{t('sidebar.signOut')}</span>
           </button>
         </div>
       </div>
