@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import { getPartners, Partner } from '../api/client';
+import { UserAvatar } from '../components/UserInitial';
 import {
   getShowPartners,
   setShowPartners,
@@ -177,9 +178,20 @@ export function Settings({ onShowPartnersChanged }: Props) {
               const displayName = p.name || p.email;
               return (
                 <div class="st-row st-subrow" key={p.id}>
-                  <div class="st-info">
-                    <div class="st-label">{t('settings.showPartnerPhotos', { name: displayName })}</div>
-                    {p.email && p.email !== displayName && <div class="st-hint">{p.email}</div>}
+                  <div class="st-partner">
+                    <UserAvatar
+                      id={p.id}
+                      name={p.name}
+                      email={p.email}
+                      avatarColor={p.avatarColor}
+                      profileImagePath={p.profileImagePath}
+                      profileChangedAt={p.profileChangedAt}
+                      class="st-avatar"
+                    />
+                    <div class="st-info">
+                      <div class="st-label">{t('settings.showPartnerPhotos', { name: displayName })}</div>
+                      {p.email && p.email !== displayName && <div class="st-hint">{p.email}</div>}
+                    </div>
                   </div>
                   <div class="st-opts">
                     <button
@@ -276,17 +288,17 @@ export function Settings({ onShowPartnersChanged }: Props) {
           <div class="st-opts">
             <button
               data-focusable
-              class={'st-pill focusable' + (wpQuality === 'original' ? ' active' : '')}
-              onClick={() => chooseWpQuality('original')}
-            >
-              {t('quality.original')}
-            </button>
-            <button
-              data-focusable
               class={'st-pill focusable' + (wpQuality === 'preview' ? ' active' : '')}
               onClick={() => chooseWpQuality('preview')}
             >
               {t('quality.preview')}
+            </button>
+            <button
+              data-focusable
+              class={'st-pill focusable' + (wpQuality === 'original' ? ' active' : '')}
+              onClick={() => chooseWpQuality('original')}
+            >
+              {t('quality.original')}
             </button>
           </div>
         </div>

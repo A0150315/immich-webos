@@ -399,10 +399,19 @@ export interface Partner {
   name: string;
   email: string;
   inTimeline?: boolean;
+  avatarColor?: string;
+  profileImagePath?: string;
+  profileChangedAt?: string;
 }
 
 export async function getPartners(): Promise<Partner[]> {
   return jsonReq<Partner[]>('/partners?direction=shared-with');
+}
+
+export function userProfileImageUrl(userId: string, profileChangedAt?: string): string {
+  const path = `${base()}/users/${encodeURIComponent(userId)}/profile-image`;
+  const q = qs({ updatedAt: profileChangedAt || undefined });
+  return q ? `${path}?${q}` : path;
 }
 
 // --- Albums ---

@@ -211,6 +211,13 @@ export function WallpaperPlayer({
   const hideTimer = useRef<number | undefined>(undefined);
   const iRef = useRef(0);
   iRef.current = i;
+  const commitI = useCallback(
+    (next: number) => {
+      iRef.current = next;
+      setI(next);
+    },
+    [setI],
+  );
   const pausedRef = useRef(false);
   pausedRef.current = paused;
   // latest "advance forward" fn, so video element listeners never go stale
@@ -229,6 +236,8 @@ export function WallpaperPlayer({
   }, []);
 
   const asset = assets[i];
+  const assetsRef = useRef(assets);
+  assetsRef.current = assets;
 
   // Prefetch cache: index -> loaded item. Kept to a small sliding window so only
   // a handful of full-res stills / buffering videos live in TV memory at once.
@@ -236,6 +245,9 @@ export function WallpaperPlayer({
   const cacheEpochRef = useRef(0);
   const retiredRef = useRef<Cached[]>([]);
   const retireTimerRef = useRef<number | undefined>(undefined);
+  const lastShowAtRef = useRef(0);
+  const layersRef = useRef(layers);
+  layersRef.current = layers;
 
   // tear down a cached element (release the blob, stop buffering, drop the DOM node)
   const teardown = useCallback((e: Cached) => {
@@ -249,22 +261,37 @@ export function WallpaperPlayer({
     if (e.img) e.img.remove(); // pull the still off the stage / frame layer
   }, []);
 
+  const isMountedInLayers = useCallback((e: Cached): boolean => {
+    const el = e.el || e.img;
+    if (!el) return false;
+    const aEl = layersRef.current.a?.el || layersRef.current.a?.img;
+    const bEl = layersRef.current.b?.el || layersRef.current.b?.img;
+    return el === aEl || el === bEl;
+  }, []);
+
   const flushRetired = useCallback(() => {
     if (!retiredRef.current.length) return;
     const vis = showARef.current ? layersRef.current.a : layersRef.current.b;
     const visEl = vis ? (vis.el || vis.img) : null;
+    const fadeDone = Date.now() - lastShowAtRef.current >= 950;
     const keep: Cached[] = [];
     for (const e of retiredRef.current) {
-      if (visEl && (e.el || e.img) === visEl) keep.push(e);
-      else teardown(e);
+      const el = e.el || e.img;
+      if ((visEl && el === visEl) || (!fadeDone && isMountedInLayers(e))) {
+        keep.push(e);
+      } else {
+        teardown(e);
+      }
     }
     retiredRef.current = keep;
-  }, [teardown]);
+    if (keep.length) {
+      window.clearTimeout(retireTimerRef.current);
+      retireTimerRef.current = window.setTimeout(flushRetired, 1000);
+    }
+  }, [isMountedInLayers, teardown]);
 
   // Reveal a frame: put it in the hidden layer and flip which layer is shown, so
   // the incoming layer crossfades in and the outgoing one fades out.
-  const layersRef = useRef(layers);
-  layersRef.current = layers;
   const showFrame = useCallback((f: Frame) => {
     // GUARD: never re-show an element that's already in the VISIBLE layer.
     // Each media element exists once; mountLayer reparents with appendChild, so
@@ -274,14 +301,21 @@ export function WallpaperPlayer({
     const el = f.el || f.img;
     if (el && visible && (visible.el || visible.img) === el) return;
     const toA = !showARef.current;
+    // Update refs synchronously so back-to-back calls before commit never see
+    // a stale layer/visibility pair or steal an element across layers.
+    const nextLayers = toA
+      ? { a: f, b: layersRef.current.b }
+      : { a: layersRef.current.a, b: f };
+    layersRef.current = nextLayers;
+    showARef.current = toA;
+    lastShowAtRef.current = Date.now();
     // Flip commit: the incoming layer snaps visible underneath (attach + play
     // immediately — play() on a hidden/detached video blacks the TV's hardware
     // video plane) while the outgoing layer stays OPAQUE on top, covering the
     // incoming frame's first layout/raster. Two painted frames later, start the
     // outgoing 1->0 fade (see `fading`).
     window.cancelAnimationFrame(fadeRaf.current);
-    setLayers((prev) => (toA ? { a: f, b: prev.b } : { a: prev.a, b: f }));
-    showARef.current = toA;
+    setLayers(nextLayers);
     setShowA(toA);
     setFading(false);
     fadeRaf.current = requestAnimationFrame(() => {
@@ -321,7 +355,7 @@ export function WallpaperPlayer({
       if (hit) return hit;
       const pending = inFlight.current.get(idx);
       if (pending) return pending;
-      const a = assets[idx];
+      const a = assetsRef.current[idx];
       if (!a) return null;
       const epoch = cacheEpochRef.current;
 
@@ -374,7 +408,8 @@ export function WallpaperPlayer({
         return e;
       }
 
-      const p = (async (): Promise<Cached | null> => {
+      let p: Promise<Cached | null> | undefined;
+      p = (async (): Promise<Cached | null> => {
         try {
           // On sets that don't auto-apply EXIF orientation (Chromium < 81, i.e.
           // webOS 4.x), an original carrying an orientation tag paints rotated.
@@ -410,7 +445,7 @@ export function WallpaperPlayer({
           }
           if (wallpaperFit === 'cover') await aimAtFaces(img, a.id); // aim cover crop BEFORE stage raster
           await fitOnStage(img); // lay out + raster at full-screen before it's eligible
-          if (cacheEpochRef.current !== epoch) {
+          if (cacheEpochRef.current !== epoch || inFlight.current.get(idx) !== p) {
             revoke(src);
             img.remove();
             return null;
@@ -419,17 +454,17 @@ export function WallpaperPlayer({
           cache.current.set(idx, e);
           return e;
         } catch {
-          if (cacheEpochRef.current !== epoch) return null;
+          if (cacheEpochRef.current !== epoch || inFlight.current.get(idx) !== p) return null;
           try {
             const src = await loadBlobUrl(thumbnailUrl(a.id, 'preview'));
-            if (cacheEpochRef.current !== epoch) {
+            if (cacheEpochRef.current !== epoch || inFlight.current.get(idx) !== p) {
               revoke(src);
               return null;
             }
             const img = await decodeStill(src); // preview is always a browser-decodable JPEG
             if (wallpaperFit === 'cover') await aimAtFaces(img, a.id);
             await fitOnStage(img);
-            if (cacheEpochRef.current !== epoch) {
+            if (cacheEpochRef.current !== epoch || inFlight.current.get(idx) !== p) {
               revoke(src);
               img.remove();
               return null;
@@ -447,7 +482,7 @@ export function WallpaperPlayer({
       inFlight.current.set(idx, p);
       return p;
     },
-    [assets, bump, fitOnStage, mode, playEl, wallpaperFit, wallpaperQuality],
+    [bump, fitOnStage, mode, playEl, wallpaperFit, wallpaperQuality],
   );
 
   // Pre-download ~PREBUFFER_S of a NEIGHBOUR video, then back off so it doesn't
@@ -479,11 +514,19 @@ export function WallpaperPlayer({
   }, []);
 
   // Drop cached items outside the [i-1, i+WINDOW] window (1 behind, current, 2 ahead).
+  // Elements still mounted in either crossfade layer are retired until overwritten
+  // so rapid switching never tears down an active or outgoing layer mid-fade.
   const evict = useCallback((center: number) => {
+    let retiredAny = false;
     for (const [idx, e] of cache.current) {
       if (idx < center - 1 || idx > center + WINDOW) {
-        teardown(e);
         cache.current.delete(idx);
+        if (isMountedInLayers(e)) {
+          retiredRef.current.push(e);
+          retiredAny = true;
+        } else {
+          teardown(e);
+        }
       }
     }
     for (const idx of inFlight.current.keys()) {
@@ -491,18 +534,20 @@ export function WallpaperPlayer({
         inFlight.current.delete(idx);
       }
     }
-  }, [teardown]);
+    if (retiredAny) {
+      window.clearTimeout(retireTimerRef.current);
+      retireTimerRef.current = window.setTimeout(flushRetired, 1000);
+    }
+  }, [flushRetired, isMountedInLayers, teardown]);
 
-  // Drop cached elements when the queue is replaced. Keep the currently visible
-  // element alive until the next frame fades over it (retiredRef) so toggling
-  // shuffle never flashes black, while bumping cacheEpochRef invalidates any
-  // in-flight fetches.
+  // Drop cached elements when the queue is replaced. Keep any element still
+  // mounted in the crossfade layers alive until the next frame fades over it
+  // (retiredRef) so toggling shuffle never flashes black, while bumping
+  // cacheEpochRef invalidates any in-flight fetches.
   const clearCache = useCallback(() => {
     cacheEpochRef.current++;
-    const visible = showARef.current ? layersRef.current.a : layersRef.current.b;
-    const visibleEl = visible ? (visible.el || visible.img) : null;
     for (const [, e] of cache.current) {
-      if (visibleEl && (e.el || e.img) === visibleEl) {
+      if (isMountedInLayers(e)) {
         e.el?.pause();
         retiredRef.current.push(e);
       } else {
@@ -511,7 +556,7 @@ export function WallpaperPlayer({
     }
     cache.current.clear();
     inFlight.current.clear();
-  }, [teardown]);
+  }, [isMountedInLayers, teardown]);
 
   // Reset cache and index synchronously when the parent replaces the queue
   // (e.g. toggling shuffle ON/OFF). Must run before the load+show effect below.
@@ -523,31 +568,28 @@ export function WallpaperPlayer({
     setNavPending(false);
     clearCache();
     setDeletedIds(new Set());
+    iRef.current = 0;
     setIState({ key: queueKey, idx: 0 });
   }, [queueKey, clearCache]);
 
   // An index is navigable only once its media is loaded: a still's blob is ready,
   // or a video has decoded its first frame (or errored, so it can be skipped).
-  const isLoaded = useCallback(
-    (idx: number) => {
-      const a = assets[idx];
-      if (!a) return false;
-      const e = cache.current.get(idx);
-      if (!e) return false;
-      return e.isVideo ? e.ready : true;
-    },
-    [assets],
-  );
+  const isLoaded = useCallback((idx: number) => {
+    const a = assetsRef.current[idx];
+    if (!a) return false;
+    const e = cache.current.get(idx);
+    if (!e) return false;
+    return e.isVideo ? e.ready : true;
+  }, []);
 
-  const targetIndex = useCallback(
-    (delta: number) => {
-      const n = iRef.current + delta;
-      if (n < 0) return assets.length - 1; // wrap to last
-      if (n >= assets.length) return 0; // wrap to first
-      return n;
-    },
-    [assets.length],
-  );
+  const targetIndex = useCallback((delta: number) => {
+    const len = assetsRef.current.length;
+    if (len <= 0) return 0;
+    const n = iRef.current + delta;
+    if (n < 0) return len - 1; // wrap to last
+    if (n >= len) return 0; // wrap to first
+    return n;
+  }, []);
 
   // Move by delta, but ONLY onto a loaded frame (never a black/unready one).
   // Auto-advance (manual=false): if the target isn't loaded, kick its load and
@@ -560,12 +602,13 @@ export function WallpaperPlayer({
   const [navPending, setNavPending] = useState(false);
   const advance = useCallback(
     (delta: number, manual = false) => {
+      if (assetsRef.current.length === 0) return false;
       const n = targetIndex(delta);
       navToken.current++; // supersede any pending manual nav
       if (isLoaded(n)) {
         setNavPending(false);
         window.clearTimeout(advanceTimer.current);
-        setI(n);
+        commitI(n);
         return true;
       }
       if (!manual) {
@@ -579,12 +622,12 @@ export function WallpaperPlayer({
       void loadInto(n).then(() => {
         if (navToken.current !== token) return; // a newer press took over
         setNavPending(false);
-        if (isLoaded(n)) setI(n);
+        if (isLoaded(n)) commitI(n);
         else advanceRef.current(); // unloadable target — resume the show
       });
       return false;
     },
-    [targetIndex, isLoaded, loadInto],
+    [commitI, targetIndex, isLoaded, loadInto],
   );
 
   // Auto-advance: try to step forward; if the next frame isn't loaded yet, keep
@@ -616,7 +659,7 @@ export function WallpaperPlayer({
         if (ok === false) {
           shuffleRef.current = !next;
           setShuffle(!next);
-          if (!pausedRef.current && !assets[iRef.current]?.isVideo) {
+          if (!pausedRef.current && !assetsRef.current[iRef.current]?.isVideo) {
             scheduleNext(intervalRef.current);
           }
         }
@@ -624,8 +667,8 @@ export function WallpaperPlayer({
       return;
     }
     clearCache();
-    setI(0);
-  }, [assets, clearCache, onShuffleChange, scheduleNext, setI]);
+    commitI(0);
+  }, [clearCache, commitI, onShuffleChange, scheduleNext]);
 
   const prefetchGeoFor = useCallback((a: Asset) => {
     if (geoCache.current.has(a.id)) return;
@@ -698,6 +741,13 @@ export function WallpaperPlayer({
         const reveal = () => {
           if (revealed || !alive) return;
           revealed = true;
+          if (el.ended || el.currentTime > 0) {
+            try {
+              el.currentTime = 0;
+            } catch {
+              /* not seekable yet */
+            }
+          }
           // Attach + play IMMEDIATELY on the first decodable frame. webOS runs
           // <video> through a hardware pipeline that expects the element to be
           // in the DOM — deferring the reparent until after play() begins (an
@@ -840,7 +890,7 @@ export function WallpaperPlayer({
       cur?.el?.pause();
     } else if (cur?.isVideo) {
       if (cur.el) playEl(cur.el);
-    } else {
+    } else if (cur?.ready) {
       scheduleNext(intervalRef.current);
     }
   }, [paused, scheduleNext, playEl]);
@@ -963,7 +1013,7 @@ export function WallpaperPlayer({
         return next;
       });
       if (curIdx >= assets.length - 1) {
-        setI(0);
+        commitI(0);
       }
       setPaused(wasPausedBeforeDeleteRef.current);
       flashPill('trash', t('player.movedToTrash'));
@@ -974,7 +1024,7 @@ export function WallpaperPlayer({
       setPaused(wasPausedBeforeDeleteRef.current);
       flashPill('error', t('player.deleteError'));
     }
-  }, [assets.length, deleting, flashPill, onAssetDeleted, onExit, t]);
+  }, [assets.length, commitI, deleting, flashPill, onAssetDeleted, onExit, t]);
 
   // --- background music ---
   const loadGenre = useCallback(async (tag: string) => {
