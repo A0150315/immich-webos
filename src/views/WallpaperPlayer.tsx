@@ -67,7 +67,6 @@ const WINDOW = 2; // stills prefetched ahead at original quality (TV bandwidth/R
 const MAX_GEO_CACHE = 300;
 const VIDEO_STALL_MS = 8000; // skip a video whose playback has frozen for this long
 const VIDEO_FIRST_FRAME_MS = 20000; // ...but a clip still fetching frame one gets longer
-const PREBUFFER_S = 5; // seconds of the NEXT video to pre-download
 
 function setBounded<K, V>(map: Map<K, V>, key: K, val: V, max: number): void {
   if (map.has(key)) map.delete(key);
@@ -79,32 +78,19 @@ function setBounded<K, V>(map: Map<K, V>, key: K, val: V, max: number): void {
 }
 
 interface Cached {
-  src: string;
-  isVideo: boolean;
-  blob: boolean; // owns an object URL (still) that must be revoked
-  // stills: ready === decoded === true once the blob resolves.
-  // videos: ready (navigable) on `loadedmetadata` while only metadata is
-  // buffered; decoded (safe to show) on `loadeddata`, after it promotes to
-  // full buffering when it becomes current.
-  ready: boolean;
-  decoded: boolean;
-  error?: boolean; // failed to load — advance past it
-  el?: HTMLVideoElement; // for video: the buffering, reusable element
-  img?: HTMLImageElement; // for still: the fully-decoded, reusable <img> element
+  src: string; // an object URL that must be revoked
+  img: HTMLImageElement; // the fully-decoded, reusable <img> element
 }
 
 interface Frame {
   key: number;
   asset: Asset;
-  src: string;
-  el?: HTMLVideoElement;
-  img?: HTMLImageElement;
+  img?: HTMLImageElement; // still: the decoded element reparented into the layer
 }
 
 // Fullscreen auto-advancing wallpaper slideshow. Stills crossfade every 8s at
-// original quality; videos buffer in chunks (progressive range streaming, like
-// the grid) and play muted to the end, then advance. Navigation (auto or d-pad)
-// only moves to an item whose media is loaded — never onto a black/unready
+// original quality; videos play to their end, then advance. Navigation (auto or
+// d-pad) only moves onto a still once it is decoded — never onto a black/unready
 // frame. Loops forever. Owns its own key listener; the shell disables its
 // remote handler while this is up.
 export function WallpaperPlayer({
@@ -158,10 +144,7 @@ export function WallpaperPlayer({
   const [showA, setShowA] = useState(true);
   const showARef = useRef(true);
   // false = the outgoing layer still COVERS (opaque, no transition); true = its
-  // 1->0 fade is running. Flipped true two painted frames after each showFrame
-  // so the incoming frame's raster stall happens while covered — starting the
-  // fade in the same commit let a long raster (big 4K originals) eat the whole
-  // 0.9s transition window (transitions are timestamp-based) and pop.
+  // 1->0 fade is running (see startFade).
   const [fading, setFading] = useState(false);
   const fadeRaf = useRef(0);
   const [paused, setPaused] = useState(false);
@@ -213,8 +196,6 @@ export function WallpaperPlayer({
   const audioRef = useRef<HTMLAudioElement>(null);
   const musicOnRef = useRef(false);
   musicOnRef.current = musicOn;
-  const [, setTick] = useState(0);
-  const bump = useCallback(() => setTick((t) => t + 1), []);
 
   // hold off the TV screen saver for as long as the player is open (no-op off
   // webOS); cleanup releases it so the saver resumes on the timeline
@@ -275,14 +256,8 @@ export function WallpaperPlayer({
   // (desktop dev without a fresh gesture) — degrade that clip to muted rather
   // than letting it sit black until the stall watchdog skips it.
   const playEl = useCallback((el: HTMLVideoElement) => {
-    // Only ever play a MOUNTED element. webOS composites <video> on a dedicated
-    // hardware plane; play() on an element that isn't in the DOM yet leaves
-    // that plane black for the clip's whole visit, and a second play() after
-    // mounting can't recover it (the element is no longer paused, so it's a
-    // no-op). mountLayer plays it the moment it has appended it.
-    if (!el.isConnected) return;
     void el.play().catch(() => {
-      if (!el.muted && el.isConnected) {
+      if (!el.muted) {
         el.muted = true;
         void el.play().catch(() => {});
       }
@@ -293,8 +268,8 @@ export function WallpaperPlayer({
   const assetsRef = useRef(assets);
   assetsRef.current = assets;
 
-  // Prefetch cache: index -> loaded item. Kept to a small sliding window so only
-  // a handful of full-res stills / buffering videos live in TV memory at once.
+  // Prefetch cache: index -> decoded still. Kept to a small sliding window so
+  // only a handful of full-res stills live in TV memory at once.
   const cache = useRef<Map<number, Cached>>(new Map());
   const cacheEpochRef = useRef(0);
   const retiredRef = useRef<Cached[]>([]);
@@ -303,34 +278,24 @@ export function WallpaperPlayer({
   const layersRef = useRef(layers);
   layersRef.current = layers;
 
-  // tear down a cached element (release the blob, stop buffering, drop the DOM node)
+  // tear down a cached still (release the blob, drop the DOM node)
   const teardown = useCallback((e: Cached) => {
-    if (e.blob) revoke(e.src);
-    if (e.el) {
-      e.el.pause();
-      e.el.removeAttribute('src');
-      e.el.load();
-      e.el.remove();
-    }
-    if (e.img) e.img.remove(); // pull the still off the stage / frame layer
+    revoke(e.src);
+    e.img.remove(); // pull the still off the stage / frame layer
   }, []);
 
   const isMountedInLayers = useCallback((e: Cached): boolean => {
-    const el = e.el || e.img;
-    if (!el) return false;
-    const aEl = layersRef.current.a?.el || layersRef.current.a?.img;
-    const bEl = layersRef.current.b?.el || layersRef.current.b?.img;
-    return el === aEl || el === bEl;
+    return e.img === layersRef.current.a?.img || e.img === layersRef.current.b?.img;
   }, []);
 
   const flushRetired = useCallback(() => {
     if (!retiredRef.current.length) return;
     const vis = showARef.current ? layersRef.current.a : layersRef.current.b;
-    const visEl = vis ? (vis.el || vis.img) : null;
+    const visEl = vis ? vis.img : null;
     const fadeDone = Date.now() - lastShowAtRef.current >= 950;
     const keep: Cached[] = [];
     for (const e of retiredRef.current) {
-      const el = e.el || e.img;
+      const el = e.img;
       if ((visEl && el === visEl) || (!fadeDone && isMountedInLayers(e))) {
         keep.push(e);
       } else {
@@ -344,16 +309,54 @@ export function WallpaperPlayer({
     }
   }, [isMountedInLayers, teardown]);
 
+  // The one <video>. webOS Starfish decodes on a single hardware plane: a clip
+  // that was load()ed while detached (0x0 geometry), or that shares the plane
+  // with a second live <video>, renders black. So exactly one exists at a time,
+  // rendered in the DOM by its frame layer (never pre-created or detached), and
+  // released before another one mounts.
+  const videoElRef = useRef<HTMLVideoElement | null>(null);
+  // id of the clip that has started advancing; the spinner shows until then
+  const [videoReadyId, setVideoReadyId] = useState<string | null>(null);
+  const videoReadyRef = useRef(false);
+
+  const releaseVideo = useCallback(() => {
+    const el = videoElRef.current;
+    if (!el) return;
+    videoElRef.current = null;
+    el.pause();
+    el.removeAttribute('src');
+    el.load();
+  }, []);
+
+  // A stable ref: Preact re-applies an inline one on every render, which would
+  // hand the ref back to a released element still sitting in the outgoing layer.
+  const attachVideo = useCallback((el: HTMLVideoElement | null) => {
+    if (el) videoElRef.current = el;
+  }, []);
+
+  // Start the outgoing layer's 1->0 fade two painted frames from now, so the
+  // incoming frame's raster stall happens while it is still covered — starting
+  // the fade in the same commit let a long raster (big 4K originals) eat the
+  // whole 0.9s transition window (transitions are timestamp-based) and pop.
+  const startFade = useCallback(() => {
+    window.cancelAnimationFrame(fadeRaf.current);
+    fadeRaf.current = requestAnimationFrame(() => {
+      fadeRaf.current = requestAnimationFrame(() => setFading(true));
+    });
+  }, []);
+
   // Reveal a frame: put it in the hidden layer and flip which layer is shown, so
-  // the incoming layer crossfades in and the outgoing one fades out.
-  const showFrame = useCallback((f: Frame) => {
-    // GUARD: never re-show an element that's already in the VISIBLE layer.
-    // Each media element exists once; mountLayer reparents with appendChild, so
-    // putting the same element into the hidden layer would STEAL it from the
-    // visible one — the screen goes black while the incoming layer fades up.
+  // the incoming layer sits underneath and the outgoing one fades out. A clip
+  // passes hold=true — its fade waits until the clip advances (markVideoReady).
+  const showFrame = useCallback((f: Frame, hold = false) => {
+    // GUARD: never re-show a still that's already in the VISIBLE layer. Each
+    // <img> exists once and is reparented with appendChild, so putting the same
+    // element into the hidden layer would STEAL it from the visible one — the
+    // screen goes black while the incoming layer fades up.
     const visible = showARef.current ? layersRef.current.a : layersRef.current.b;
-    const el = f.el || f.img;
-    if (el && visible && (visible.el || visible.img) === el) return;
+    if (f.img && visible && visible.img === f.img) return;
+    // free the hardware video pipeline before the incoming clip mounts
+    if (f.asset.isVideo) releaseVideo();
     const toA = !showARef.current;
     // Update refs synchronously so back-to-back calls before commit never see
     // a stale layer/visibility pair or steal an element across layers.
@@ -363,23 +366,29 @@ export function WallpaperPlayer({
     layersRef.current = nextLayers;
     showARef.current = toA;
     lastShowAtRef.current = Date.now();
-    // Flip commit: the incoming layer snaps visible underneath (attach + play
-    // immediately — play() on a hidden/detached video blacks the TV's hardware
-    // video plane) while the outgoing layer stays OPAQUE on top, covering the
-    // incoming frame's first layout/raster. Two painted frames later, start the
-    // outgoing 1->0 fade (see `fading`).
-    window.cancelAnimationFrame(fadeRaf.current);
+    // Flip commit: the incoming layer snaps visible underneath while the outgoing
+    // layer stays OPAQUE on top, covering the incoming frame's first layout/raster.
     setLayers(nextLayers);
     setShowA(toA);
     setFading(false);
-    fadeRaf.current = requestAnimationFrame(() => {
-      fadeRaf.current = requestAnimationFrame(() => setFading(true));
-    });
+    window.cancelAnimationFrame(fadeRaf.current);
+    if (!hold) startFade();
     if (retiredRef.current.length) {
       window.clearTimeout(retireTimerRef.current);
       retireTimerRef.current = window.setTimeout(flushRetired, 1000);
     }
-  }, [flushRetired]);
+  }, [flushRetired, releaseVideo, startFade]);
+
+  // A clip is revealed only once frames actually advance on the hardware plane:
+  // webOS fires loadeddata/canplay/playing a beat before Starfish outputs a
+  // frame, so fading the outgoing layer then punches a black frame mid-fade.
+  // Only then does the outgoing frame stop covering the clip and the spinner go.
+  const markVideoReady = useCallback((id: string) => {
+    if (videoReadyRef.current) return;
+    videoReadyRef.current = true;
+    setVideoReadyId(id);
+    startFade();
+  }, [startFade]);
 
   // Mount a decoded <img> into the off-screen full-screen stage so the browser
   // lays it out and RASTERS it at display size, then resolves after two frames
@@ -400,9 +409,9 @@ export function WallpaperPlayer({
     });
   }, [wallpaperFit]);
 
-  // Load one item into the cache. Stills: fetch original (HEIC/RAW fall back to
-  // the preview JPEG), ready once the blob resolves. Videos: a hidden <video>
-  // that buffers in chunks; ready on its first decoded frame (loadeddata).
+  // Load a still into the cache: fetch the original (HEIC/RAW fall back to the
+  // preview JPEG) and decode it off-screen. Videos are never cached — each one
+  // is mounted in the DOM on its turn (see the frame layers).
   const loadInto = useCallback(
     async (idx: number): Promise<Cached | null> => {
       const hit = cache.current.get(idx);
@@ -412,56 +421,6 @@ export function WallpaperPlayer({
       const a = assetsRef.current[idx];
       if (!a) return null;
       const epoch = cacheEpochRef.current;
-
-      if (a.isVideo) {
-        const el = document.createElement('video');
-        el.src = videoStreamUrl(a.id);
-        // 'videos' and 'mixed' modes play clips with their original audio;
-        // 'photos' mode keeps any video muted
-        el.muted = mode === 'photos';
-        el.playsInline = true;
-        el.style.objectFit = wallpaperFit;
-        el.style.objectPosition = '50% 50%';
-        // only metadata while it's a lookahead/behind; promoted to 'auto' when
-        // it becomes the current clip (keeps at most one clip fully buffering).
-        el.preload = 'metadata';
-        el.setAttribute('playsinline', '');
-        if (el.muted) el.setAttribute('muted', '');
-        const e: Cached = { src: el.src, isVideo: true, blob: false, ready: false, decoded: false, el };
-        cache.current.set(idx, e);
-        // NOTE: no aimAtFaces on videos. webOS composites <video> on its own
-        // hardware plane; a non-center object-position breaks the hole-punch
-        // and the video renders black (fine on desktop). Face boxes for videos
-        // are also detected on the thumbnail, so the data is unreliable anyway.
-        el.addEventListener('loadedmetadata', () => {
-          if (cacheEpochRef.current !== epoch) return;
-          e.ready = true;
-          bump();
-        }, { once: true });
-        el.addEventListener('loadeddata', () => {
-          if (cacheEpochRef.current !== epoch) return;
-          e.decoded = true;
-          bump();
-        }, { once: true });
-        el.addEventListener('ended', () => {
-          if (cacheEpochRef.current !== epoch) return;
-          if (iRef.current === idx) advanceRef.current();
-        });
-        el.addEventListener('waiting', () => {
-          if (cacheEpochRef.current !== epoch) return;
-          if (!pausedRef.current) playEl(el);
-        });
-        el.addEventListener('error', () => {
-          if (cacheEpochRef.current !== epoch) return;
-          e.ready = true; // let nav move onto it so it can be skipped
-          e.error = true;
-          bump();
-          if (iRef.current === idx) advanceRef.current();
-        });
-        el.load();
-        return e;
-      }
-
       let p: Promise<Cached | null> | undefined;
       p = (async (): Promise<Cached | null> => {
         try {
@@ -504,7 +463,7 @@ export function WallpaperPlayer({
             img.remove();
             return null;
           }
-          const e: Cached = { src, isVideo: false, blob: true, ready: true, decoded: true, img };
+          const e: Cached = { src, img };
           cache.current.set(idx, e);
           return e;
         } catch {
@@ -523,7 +482,7 @@ export function WallpaperPlayer({
               img.remove();
               return null;
             }
-            const e: Cached = { src, isVideo: false, blob: true, ready: true, decoded: true, img };
+            const e: Cached = { src, img };
             cache.current.set(idx, e);
             return e;
           } catch {
@@ -536,36 +495,8 @@ export function WallpaperPlayer({
       inFlight.current.set(idx, p);
       return p;
     },
-    [bump, fitOnStage, mode, playEl, wallpaperFit, wallpaperQuality],
+    [fitOnStage, wallpaperQuality],
   );
-
-  // Pre-download ~PREBUFFER_S of a NEIGHBOUR video, then back off so it doesn't
-  // keep filling. Download-only (never play()) so it won't grab the TV's HW
-  // video decoder from the current clip. Once this item becomes current the
-  // show effect flips it back to full 'auto' buffering.
-  const capPrebuffer = useCallback((idx: number, e: Cached) => {
-    const el = e.el;
-    if (!el) return;
-    el.preload = 'auto';
-    const onProgress = () => {
-      if (iRef.current === idx) {
-        el.removeEventListener('progress', onProgress); // it's current now — let it buffer fully
-        return;
-      }
-      let end = 0;
-      try {
-        if (el.buffered.length) end = el.buffered.end(el.buffered.length - 1);
-      } catch {
-        /* buffered not readable yet */
-      }
-      if (end >= PREBUFFER_S) {
-        el.preload = 'metadata'; // best-effort: signal the browser to stop topping up
-        el.removeEventListener('progress', onProgress);
-      }
-    };
-    el.addEventListener('progress', onProgress);
-    el.load();
-  }, []);
 
   // Drop cached items outside the [i-1, i+WINDOW] window (1 behind, current, 2 ahead).
   // Elements still mounted in either crossfade layer are retired until overwritten
@@ -602,7 +533,6 @@ export function WallpaperPlayer({
     cacheEpochRef.current++;
     for (const [, e] of cache.current) {
       if (isMountedInLayers(e)) {
-        e.el?.pause();
         retiredRef.current.push(e);
       } else {
         teardown(e);
@@ -626,14 +556,13 @@ export function WallpaperPlayer({
     setIState({ key: queueKey, idx: 0 });
   }, [queueKey, clearCache]);
 
-  // An index is navigable only once its media is loaded: a still's blob is ready,
-  // or a video has decoded its first frame (or errored, so it can be skipped).
+  // An index is navigable only once its media can be shown: a still once its
+  // blob is decoded; a video at once — it mounts in the DOM and buffers under
+  // the outgoing frame, so there is nothing to wait for.
   const isLoaded = useCallback((idx: number) => {
     const a = assetsRef.current[idx];
     if (!a) return false;
-    const e = cache.current.get(idx);
-    if (!e) return false;
-    return e.isVideo ? e.ready : true;
+    return a.isVideo || cache.current.has(idx);
   }, []);
 
   const targetIndex = useCallback((delta: number) => {
@@ -750,108 +679,63 @@ export function WallpaperPlayer({
     let stallTimer: number | undefined;
     window.clearTimeout(advanceTimer.current);
 
-    // Prefetch upcoming items sequentially ONLY AFTER the current item resolves
+    // Prefetch upcoming stills sequentially ONLY AFTER the current item resolves
     // so lookahead never steals bandwidth or decode CPU from the active frame.
+    // Videos are never prefetched: a second live <video> would hold the TV's
+    // only hardware decoder pipeline.
     const prefetchAhead = async () => {
-      let vids = 0;
       for (let k = i + 1; k <= i + WINDOW && k < assets.length; k++) {
         if (!alive) return;
         void prefetchGeoFor(assets[k]);
-        if (assets[k].isVideo) {
-          if (vids < 1) {
-            const idx = k;
-            vids++;
-            const ve = await loadInto(idx);
-            if (!alive) return;
-            if (ve?.el) capPrebuffer(idx, ve); // ~5s prebuffer
-          }
-        } else {
-          await loadInto(k);
-        }
+        if (!assets[k].isVideo) await loadInto(k);
       }
     };
 
-    loadInto(i)
-      .then((e) => {
-        if (!alive) return;
-        if (!e) {
-          scheduleNext(500); // unloadable still — skip quickly
-          void prefetchAhead();
-          return;
-        }
-        if (!e.isVideo) {
-          showFrame({ key, asset, src: e.src, img: e.img });
-          scheduleNext(intervalRef.current); // stills auto-advance on a timer
-          void prefetchAhead();
-          return;
-        }
-        // Video: promote to full buffering now that it's current, and only
-        // REVEAL it once it has a decoded frame — until then the previous frame
-        // stays up (no black flash mid-crossfade). Advance is driven by 'ended'.
-        const el = e.el!;
-        el.preload = 'auto';
-        if (e.error) return scheduleNext(0); // failed — advance past
-        let revealed = false;
-        const reveal = () => {
-          if (revealed || !alive) return;
-          revealed = true;
-          if (el.ended || el.currentTime > 0) {
-            try {
-              el.currentTime = 0;
-            } catch {
-              /* not seekable yet */
-            }
+    if (asset.isVideo) {
+      // The clip mounts as a real in-DOM <video> in the incoming layer (see the
+      // render map) and buffers underneath the outgoing frame, which keeps
+      // covering it until the clip advances. Advance is driven by 'ended'.
+      videoReadyRef.current = false;
+      showFrame({ key, asset }, true);
+      // watchdog: forward auto-advance rides on the 'ended' event, so a clip
+      // that never starts OR freezes mid-playback (buffer stall) would hang the
+      // show forever ('ended' never fires). Poll the playback position: while
+      // playing, if it stops advancing for VIDEO_STALL_MS, skip to the next.
+      let lastT = -1;
+      let strikes = 0;
+      const ticks = Math.max(1, Math.round(VIDEO_STALL_MS / 2000));
+      const firstFrameBy = Date.now() + VIDEO_FIRST_FRAME_MS;
+      stallTimer = window.setInterval(() => {
+        const el = videoElRef.current;
+        if (!alive || iRef.current !== i || !el) return;
+        if (pausedRef.current) { lastT = -1; return; } // don't skip a paused clip
+        // Frame one of a big clip can take a while to fetch + decode; that
+        // isn't a stall while data is still arriving. Hold the strikes until
+        // the fetch stops or the grace period runs out.
+        if (!videoReadyRef.current && Date.now() < firstFrameBy && el.networkState === HTMLMediaElement.NETWORK_LOADING) return;
+        const t = el.currentTime || 0;
+        if (t > lastT) { lastT = t; strikes = 0; return; }
+        if (++strikes >= ticks) { window.clearInterval(stallTimer); scheduleNext(0); }
+      }, 2000);
+      void prefetchAhead();
+    } else {
+      loadInto(i)
+        .then((e) => {
+          if (!alive) return;
+          if (e) {
+            showFrame({ key, asset, img: e.img });
+            scheduleNext(intervalRef.current); // stills auto-advance on a timer
+          } else {
+            scheduleNext(500); // unloadable still — skip quickly
           }
-          // Reveal on the first decodable frame and let mountLayer play it the
-          // moment it's in the DOM. webOS runs <video> through a hardware
-          // pipeline that expects the element to be mounted — playing the
-          // detached element first (or deferring the reparent until after
-          // play() begins, an earlier requestVideoFrameCallback/rAF scheme)
-          // left the TV's video plane black.
-          showFrame({ key, asset, src: e.src, el });
-        };
-        if (e.decoded) reveal();
-        else {
-          // Raising preload alone doesn't reliably resume a fetch the browser
-          // already suspended at metadata, so a clip with no first frame yet
-          // could wait here forever. Restart it — only when there is no frame
-          // to lose, it isn't already fetching, and the source hasn't failed.
-          if (
-            el.readyState < HTMLMediaElement.HAVE_CURRENT_DATA &&
-            el.networkState !== HTMLMediaElement.NETWORK_LOADING &&
-            !el.error
-          ) {
-            el.load();
-          }
-          el.addEventListener('loadeddata', reveal, { once: true });
-          el.addEventListener('canplay', reveal, { once: true });
-        }
-        // watchdog: forward auto-advance rides on the 'ended' event, so a clip
-        // that never starts OR freezes mid-playback (buffer stall) would hang the
-        // show forever ('ended' never fires). Poll the playback position: while
-        // playing, if it stops advancing for VIDEO_STALL_MS, skip to the next.
-        let lastT = -1;
-        let strikes = 0;
-        const ticks = Math.max(1, Math.round(VIDEO_STALL_MS / 2000));
-        const firstFrameBy = Date.now() + VIDEO_FIRST_FRAME_MS;
-        stallTimer = window.setInterval(() => {
-          if (!alive || iRef.current !== i) return;
-          if (pausedRef.current) { lastT = -1; return; } // don't skip a paused clip
-          // Frame one of a big clip can take a while to fetch + decode; that
-          // isn't a stall while data is still arriving. Hold the strikes until
-          // the fetch stops or the grace period runs out.
-          if (!revealed && Date.now() < firstFrameBy && el.networkState === HTMLMediaElement.NETWORK_LOADING) return;
-          const t = el.currentTime || 0;
-          if (t > lastT) { lastT = t; strikes = 0; return; }
-          if (++strikes >= ticks) { window.clearInterval(stallTimer); scheduleNext(0); }
-        }, 2000);
-        void prefetchAhead();
-      })
-      .catch(() => {
-        if (!alive) return;
-        scheduleNext(500);
-        void prefetchAhead();
-      });
+          void prefetchAhead();
+        })
+        .catch(() => {
+          if (!alive) return;
+          scheduleNext(500);
+          void prefetchAhead();
+        });
+    }
 
     evict(i);
     const nearEndThreshold = assets.length > 3 ? assets.length - 3 : assets.length - 1;
@@ -860,13 +744,9 @@ export function WallpaperPlayer({
     return () => {
       alive = false;
       window.clearInterval(stallTimer);
-      // pause the outgoing video and demote it back to metadata-only so it stops
-      // buffering while it's just a neighbour again
-      const out = cache.current.get(i)?.el;
-      if (out) {
-        out.pause();
-        out.preload = 'metadata';
-      }
+      // the outgoing clip freezes on its last frame while it fades over the next
+      // still; showFrame releases it outright when the next item is a clip
+      videoElRef.current?.pause();
     };
     // NOTE: keyed on the index and the identity of the asset AT that index —
     // NOT assets.length. onNearEnd appends to the live list, and a length dep
@@ -878,11 +758,13 @@ export function WallpaperPlayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [i, asset?.id, queueKey]);
 
-  // track which asset is actually on screen (the frame in the visible layer)
+  // track which asset is actually on screen (the frame in the visible layer).
+  // A clip counts only once it advances — until then the outgoing frame is the
+  // one still covering the screen.
   useEffect(() => {
     const shown = showA ? layers.a : layers.b;
-    if (shown) setShownAsset(shown.asset);
-  }, [layers, showA]);
+    if (shown && (!shown.asset.isVideo || videoReadyId === shown.asset.id)) setShownAsset(shown.asset);
+  }, [layers, showA, videoReadyId]);
 
   // Reverse-geocode the SHOWN asset and commit place+date together, once BOTH
   // the lookup has resolved AND a short beat (CAPTION_DELAY_MS) has passed since
@@ -948,18 +830,18 @@ export function WallpaperPlayer({
       inFlight.current.clear();
       for (const e of retiredRef.current) teardown(e);
       retiredRef.current = [];
+      releaseVideo();
     };
-  }, [teardown]);
+  }, [releaseVideo, teardown]);
 
   // pause/resume: stop the timer + current video, or resume playback/rotation
   useEffect(() => {
-    const cur = cache.current.get(iRef.current);
     if (paused) {
       window.clearTimeout(advanceTimer.current);
-      cur?.el?.pause();
-    } else if (cur?.isVideo) {
-      if (cur.el) playEl(cur.el);
-    } else if (cur?.ready) {
+      videoElRef.current?.pause();
+    } else if (assetsRef.current[iRef.current]?.isVideo) {
+      if (videoElRef.current) playEl(videoElRef.current);
+    } else if (cache.current.has(iRef.current)) {
       scheduleNext(intervalRef.current);
     }
   }, [paused, scheduleNext, playEl]);
@@ -1312,7 +1194,6 @@ export function WallpaperPlayer({
 
   if (!asset) return null;
 
-  const cur = cache.current.get(i);
   const isOwner = isAssetOwner(asset);
   const isCurFavorite = favoriteOverrides[asset.id] ?? !!asset.isFavorite;
   const pillIcon: IconName =
@@ -1329,36 +1210,23 @@ export function WallpaperPlayer({
               : pill?.kind === 'brightness'
                 ? 'brightness'
                 : 'trash';
-  // spinner: current video still decoding, a manual d-pad nav waiting on its
+  // spinner: current video not yet advancing, a manual d-pad nav waiting on its
   // target frame to load, or a shuffle batch fetch in flight
-  const buffering = (!!asset.isVideo && !(cur?.decoded)) || navPending || !!shuffleBusy;
+  const buffering = (!!asset.isVideo && videoReadyId !== asset.id) || navPending || !!shuffleBusy;
   // key on the caption CONTENT so it only re-animates when the text changes
   // (consecutive shots from the same place/day won't re-trigger the animation)
   const metaKey = `${meta.loc ?? ''}|${meta.date}`;
 
-  // Mount a frame's reused element (pre-decoded <img> or buffering <video>) as
-  // the sole child of a persistent crossfade layer. The element is reparented,
-  // never recreated, so it never re-decodes/re-downloads or flashes black. Only
-  // the visible layer's video plays — play() runs HERE, right after appendChild,
-  // because a <video> played before it's in the DOM blacks the TV's hardware
-  // video plane (see playEl); the outgoing one freezes as it fades.
-  const mountLayer = (node: HTMLDivElement | null, f: Frame | null, on: boolean) => {
+  // Mount a frame's pre-decoded <img> into its persistent crossfade layer. The
+  // element is reparented, never recreated, so it never re-decodes or flashes
+  // black. A video frame renders a real <video> child instead (below).
+  const mountStill = (node: HTMLDivElement | null, f: Frame | null) => {
     if (!node) return;
-    const want = (f && (f.el || f.img)) || null;
-    if (node.firstChild !== want) {
-      while (node.firstChild) node.removeChild(node.firstChild); // detach prior element (still cached)
-      if (want) node.appendChild(want);
-    }
-    if (f?.el) {
-      if (on && !pausedRef.current) {
-        // A freshly appended <video> isn't laid out until the next frame, so
-        // play() would otherwise start the clip before the compositor has
-        // placed it — the same shape as playing it detached. Force layout
-        // first, like the stills' stage does.
-        void f.el.offsetWidth;
-        playEl(f.el);
-      } else f.el.pause();
-    }
+    const want = f?.img || null;
+    const have = node.querySelector('img');
+    if (have === want) return;
+    if (have) have.remove(); // detach the prior still (still cached)
+    if (want) node.appendChild(want);
   };
 
   // Portal to <body>: rendered inside the shell's .view-enter, whose lingering
@@ -1393,8 +1261,44 @@ export function WallpaperPlayer({
                   ? { opacity: 0, zIndex: 2, transition: 'opacity 0.9s ease' }
                   : { opacity: 1, zIndex: 2, transition: 'none' }
             }
-            ref={(node) => mountLayer(node, f, on)}
-          />
+            ref={(node) => mountStill(node, f)}
+          >
+            {/* A clip is a real in-DOM <video>, like the viewer's. showFrame
+                releases the previous one before this mounts; the guards keep an
+                event from a released element off the show. */}
+            {f?.asset.isVideo && (
+              <video
+                key={f.key}
+                ref={attachVideo}
+                src={videoStreamUrl(f.asset.id)}
+                autoPlay={!paused}
+                playsInline
+                muted={mode === 'photos'}
+                preload="auto"
+                // never a non-center objectPosition: it breaks webOS's hardware
+                // hole-punch and the video renders black
+                style={{ objectFit: wallpaperFit, objectPosition: '50% 50%' }}
+                onTimeUpdate={(e) => {
+                  if (e.currentTarget === videoElRef.current && e.currentTarget.currentTime > 0) markVideoReady(f.asset.id);
+                }}
+                onLoadedData={(e) => {
+                  if (e.currentTarget === videoElRef.current && pausedRef.current) markVideoReady(f.asset.id);
+                }}
+                onCanPlay={(e) => {
+                  if (e.currentTarget === videoElRef.current && !pausedRef.current) playEl(e.currentTarget);
+                }}
+                onWaiting={(e) => {
+                  if (e.currentTarget === videoElRef.current && !pausedRef.current) playEl(e.currentTarget);
+                }}
+                onEnded={(e) => {
+                  if (e.currentTarget === videoElRef.current) advanceRef.current();
+                }}
+                onError={(e) => {
+                  if (e.currentTarget === videoElRef.current) advanceRef.current();
+                }}
+              />
+            )}
+          </div>
         );
       })}
 
