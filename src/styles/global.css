@@ -2328,6 +2328,11 @@ select {
   box-shadow: 0 0 0 3px #f87171;
 }
 .wp-player-pill {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 3; /* above both crossfade layers (current z1, outgoing z2) */
   display: inline-flex;
   align-items: center;
   gap: 6px;

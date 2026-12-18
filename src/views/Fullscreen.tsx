@@ -330,10 +330,12 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
 
   const leaveBar = useCallback(() => {
     setFocusBar(false);
-    focusBarRef.current = false; // sync: poke() below reads the ref, not state
+    focusBarRef.current = false;
     blurBar();
-    poke(true);
-  }, [blurBar, poke]);
+    // hide now instead of poking the overlay back up for another HIDE_MS
+    window.clearTimeout(hideTimer.current);
+    setOverlay(false);
+  }, [blurBar]);
 
   const closeViewer = useCallback(() => {
     setFocusBar(false);
