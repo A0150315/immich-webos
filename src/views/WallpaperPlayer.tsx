@@ -61,7 +61,8 @@ const GENRES: ReadonlyArray<{ labelKey: MessageKey; tag: string }> = [
 ];
 const WINDOW = 2; // stills prefetched ahead at original quality (TV bandwidth/RAM)
 const MAX_GEO_CACHE = 300;
-const VIDEO_STALL_MS = 8000; // skip a video that hasn't produced a frame by now
+const VIDEO_STALL_MS = 8000; // skip a video whose playback has frozen for this long
+const VIDEO_FIRST_FRAME_MS = 20000; // ...but a clip still fetching frame one gets longer
 const PREBUFFER_S = 5; // seconds of the NEXT video to pre-download
 
 function setBounded<K, V>(map: Map<K, V>, key: K, val: V, max: number): void {
@@ -238,8 +239,14 @@ export function WallpaperPlayer({
   // (desktop dev without a fresh gesture) — degrade that clip to muted rather
   // than letting it sit black until the stall watchdog skips it.
   const playEl = useCallback((el: HTMLVideoElement) => {
+    // Only ever play a MOUNTED element. webOS composites <video> on a dedicated
+    // hardware plane; play() on an element that isn't in the DOM yet leaves
+    // that plane black for the clip's whole visit, and a second play() after
+    // mounting can't recover it (the element is no longer paused, so it's a
+    // no-op). mountLayer plays it the moment it has appended it.
+    if (!el.isConnected) return;
     void el.play().catch(() => {
-      if (!el.muted) {
+      if (!el.muted && el.isConnected) {
         el.muted = true;
         void el.play().catch(() => {});
       }
@@ -759,17 +766,27 @@ export function WallpaperPlayer({
               /* not seekable yet */
             }
           }
-          // Attach + play IMMEDIATELY on the first decodable frame. webOS runs
-          // <video> through a hardware pipeline that expects the element to be
-          // in the DOM — deferring the reparent until after play() begins (an
-          // earlier requestVideoFrameCallback/rAF scheme) left the TV's video
-          // plane black. The earlier black frames this deferral chased were the
-          // element-steal bug, fixed properly in showFrame/the show effect.
-          if (!pausedRef.current) playEl(el);
+          // Reveal on the first decodable frame and let mountLayer play it the
+          // moment it's in the DOM. webOS runs <video> through a hardware
+          // pipeline that expects the element to be mounted — playing the
+          // detached element first (or deferring the reparent until after
+          // play() begins, an earlier requestVideoFrameCallback/rAF scheme)
+          // left the TV's video plane black.
           showFrame({ key, asset, src: e.src, el });
         };
         if (e.decoded) reveal();
         else {
+          // Raising preload alone doesn't reliably resume a fetch the browser
+          // already suspended at metadata, so a clip with no first frame yet
+          // could wait here forever. Restart it — only when there is no frame
+          // to lose, it isn't already fetching, and the source hasn't failed.
+          if (
+            el.readyState < HTMLMediaElement.HAVE_CURRENT_DATA &&
+            el.networkState !== HTMLMediaElement.NETWORK_LOADING &&
+            !el.error
+          ) {
+            el.load();
+          }
           el.addEventListener('loadeddata', reveal, { once: true });
           el.addEventListener('canplay', reveal, { once: true });
         }
@@ -780,9 +797,14 @@ export function WallpaperPlayer({
         let lastT = -1;
         let strikes = 0;
         const ticks = Math.max(1, Math.round(VIDEO_STALL_MS / 2000));
+        const firstFrameBy = Date.now() + VIDEO_FIRST_FRAME_MS;
         stallTimer = window.setInterval(() => {
           if (!alive || iRef.current !== i) return;
           if (pausedRef.current) { lastT = -1; return; } // don't skip a paused clip
+          // Frame one of a big clip can take a while to fetch + decode; that
+          // isn't a stall while data is still arriving. Hold the strikes until
+          // the fetch stops or the grace period runs out.
+          if (!revealed && Date.now() < firstFrameBy && el.networkState === HTMLMediaElement.NETWORK_LOADING) return;
           const t = el.currentTime || 0;
           if (t > lastT) { lastT = t; strikes = 0; return; }
           if (++strikes >= ticks) { window.clearInterval(stallTimer); scheduleNext(0); }
@@ -1266,7 +1288,9 @@ export function WallpaperPlayer({
   // Mount a frame's reused element (pre-decoded <img> or buffering <video>) as
   // the sole child of a persistent crossfade layer. The element is reparented,
   // never recreated, so it never re-decodes/re-downloads or flashes black. Only
-  // the visible layer's video plays; the outgoing one freezes as it fades.
+  // the visible layer's video plays — play() runs HERE, right after appendChild,
+  // because a <video> played before it's in the DOM blacks the TV's hardware
+  // video plane (see playEl); the outgoing one freezes as it fades.
   const mountLayer = (node: HTMLDivElement | null, f: Frame | null, on: boolean) => {
     if (!node) return;
     const want = (f && (f.el || f.img)) || null;
@@ -1275,8 +1299,14 @@ export function WallpaperPlayer({
       if (want) node.appendChild(want);
     }
     if (f?.el) {
-      if (on && !pausedRef.current) playEl(f.el);
-      else f.el.pause();
+      if (on && !pausedRef.current) {
+        // A freshly appended <video> isn't laid out until the next frame, so
+        // play() would otherwise start the clip before the compositor has
+        // placed it — the same shape as playing it detached. Force layout
+        // first, like the stills' stage does.
+        void f.el.offsetWidth;
+        playEl(f.el);
+      } else f.el.pause();
     }
   };
 
