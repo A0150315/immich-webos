@@ -74,8 +74,6 @@ export function Home({ onLogout }: { onLogout: () => void }) {
   const updateContentFavoriteRef = useRef<((id: string, isFavorite: boolean) => void) | null>(null);
   // Albums-list scroll + focus to restore when returning from an opened album.
   const albumsRestore = useRef<AlbumsRestore | null>(null);
-  const viewerRef = useRef(viewer);
-  viewerRef.current = viewer;
   const user = getUser();
 
   // Per-section sort direction, seeded from the persisted preference. Held in
@@ -203,8 +201,13 @@ export function Home({ onLogout }: { onLogout: () => void }) {
   }, []);
 
   // update the live asset list in the viewer as the grid loads more buckets
+  // (or drops an asset: unfavoriting in Favorites removes it from the grid).
+  // Fullscreen tracks the photo on screen by id, so the list may shrink under
+  // it; the index only has to stay in range for the Back fallback below.
   const handleAssetsChange = useCallback((assets: Asset[]) => {
-    setViewer((v) => (v ? { ...v, assets } : null));
+    setViewer((v) =>
+      v ? { ...v, assets, index: Math.min(v.index, Math.max(0, assets.length - 1)) } : null,
+    );
   }, []);
 
   // called by Fullscreen when near the end; delegates to the mounted grid
@@ -231,18 +234,34 @@ export function Home({ onLogout }: { onLogout: () => void }) {
   // target thumb is already in the DOM; focus() also scrolls it into view.
   // Stable identity (no viewer dep) so Fullscreen's key-handler effect doesn't
   // tear down and re-attach on every bucket load (which would create a brief gap
-  // where key presses are dropped). viewerRef always mirrors the latest viewer.
+  // where key presses are dropped). Fullscreen reports the photo it had on
+  // screen, so nothing here has to read the viewer.
   const closeViewer = useCallback(
-    (index: number) => {
-      const id = viewerRef.current?.assets[index]?.id;
+    (assetId: string | undefined, index: number) => {
       setViewer(null);
       setTimeout(() => {
-        const el = id
-          ? rootRef.current?.querySelector<HTMLElement>(`[data-asset-id="${id}"]`)
+        const root = rootRef.current;
+        const el = assetId
+          ? root?.querySelector<HTMLElement>(`[data-asset-id="${assetId}"]`)
           : null;
         // instant=true: avoid the eased RAF animation fighting magic-remote scroll
-        if (el) focus(el, true);
-        else focusFirstContent();
+        if (el) {
+          focus(el, true);
+          return;
+        }
+        // The photo is no longer in the grid (unfavorited out of Favorites):
+        // land on the nearest surviving tile rather than dropping focus to body.
+        // Tiles render in flat-list order, so the viewed index still locates it.
+        const tiles = Array.from(
+          root?.querySelectorAll<HTMLElement>('.grid-scroll [data-asset-id]') ?? [],
+        );
+        if (tiles.length) {
+          focus(tiles[Math.min(Math.max(index, 0), tiles.length - 1)], true);
+          return;
+        }
+        // Nothing left to focus (e.g. the last favorite was removed) — park the
+        // remote on the sidebar so it isn't stranded.
+        openSidebarFocusActive();
       }, 0);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -281,7 +300,7 @@ export function Home({ onLogout }: { onLogout: () => void }) {
   //  grid (closed) -> open sidebar, focus the active tab
   const onBack = useCallback(() => {
     if (viewer) {
-      closeViewer(viewer.index);
+      closeViewer(viewer.assets[viewer.index]?.id, viewer.index);
     } else if (album) {
       setAlbum(null);
     } else if (sidebarOpen) {
@@ -544,6 +563,7 @@ export function Home({ onLogout }: { onLogout: () => void }) {
               loadNextUnloaded={loadNextRef}
               onAssetsChange={handleAssetsChange}
               updateAssetFavorite={updateContentFavoriteRef}
+              removeUnfavorited
               emptyLabel={t('favorites.emptyTitle')}
               emptyHint={t('favorites.emptyHint')}
             />

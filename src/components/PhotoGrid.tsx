@@ -23,6 +23,9 @@ interface Props {
   onAssetsChange?: (assets: Asset[]) => void;
   // ref filled with a function that patches an asset's favorite flag in-place
   updateAssetFavorite?: { current: ((id: string, isFavorite: boolean) => void) | null };
+  // Favorites only: an unfavorited asset is dropped from its bucket (and put
+  // back in place if it is favorited again) instead of being patched in place.
+  removeUnfavorited?: boolean;
   // shown (centered, with the broken logo) when the bucket list loads empty
   emptyLabel?: string;
   emptyHint?: string;
@@ -41,7 +44,7 @@ interface Props {
 // reconcile this whole grid. All props are stable (Home useCallback's the
 // loaders; literals for the rest), so a re-render with the same view is a
 // no-op here instead of an 800ms+ diff of every thumbnail vnode.
-export const PhotoGrid = memo(function PhotoGrid({ loadBuckets, loadBucket, onOpen, loadNextUnloaded, onAssetsChange, updateAssetFavorite, emptyLabel, emptyHint }: Props) {
+export const PhotoGrid = memo(function PhotoGrid({ loadBuckets, loadBucket, onOpen, loadNextUnloaded, onAssetsChange, updateAssetFavorite, removeUnfavorited, emptyLabel, emptyHint }: Props) {
   const { t } = useI18n();
   const [buckets, setBuckets] = useState<TimeBucket[]>([]);
   const [fetched, setFetched] = useState(false); // bucket list resolved (may be empty)
@@ -62,6 +65,10 @@ export const PhotoGrid = memo(function PhotoGrid({ loadBuckets, loadBucket, onOp
   onAssetsChangeRef.current = onAssetsChange;
   const flatRef = useRef<Asset[]>([]);
   const offsetRef = useRef<Record<string, number>>({});
+  // Assets dropped by an unfavorite, kept so favoriting one again restores it
+  // to its original bucket and position (Immich's TimelineManager.upsertAssets
+  // undo). Lives as long as the grid, so it dies with the view.
+  const removedRef = useRef<Map<string, { timeBucket: string; index: number; asset: Asset }>>(new Map());
 
   // keep loadNextUnloaded.current pointed at a fresh closure so callers always
   // get the next truly-unloaded bucket regardless of when they invoke it
@@ -75,8 +82,52 @@ export const PhotoGrid = memo(function PhotoGrid({ loadBuckets, loadBucket, onOp
       if (next) ensureBucket(next.timeBucket);
     };
   }
+  const findLoaded = (id: string) => {
+    const cur = loadedRef.current;
+    for (const tb of Object.keys(cur)) {
+      const index = cur[tb].findIndex((a) => a.id === id);
+      if (index !== -1) return { timeBucket: tb, index, asset: cur[tb][index] };
+    }
+    return null;
+  };
+
+  const removeAsset = (id: string) => {
+    const hit = findLoaded(id);
+    if (!hit) return;
+    removedRef.current.set(id, hit);
+    setLoaded((m) => {
+      const arr = m[hit.timeBucket];
+      if (!arr) return m;
+      const idx = arr.findIndex((a) => a.id === id);
+      return idx === -1 ? m : { ...m, [hit.timeBucket]: arr.filter((_, k) => k !== idx) };
+    });
+    setBuckets((bs) =>
+      bs.map((b) => (b.timeBucket === hit.timeBucket ? { ...b, count: Math.max(0, b.count - 1) } : b)),
+    );
+  };
+
+  const restoreAsset = (id: string) => {
+    const entry = removedRef.current.get(id);
+    if (!entry) return;
+    removedRef.current.delete(id);
+    setLoaded((m) => {
+      const arr = m[entry.timeBucket] ?? [];
+      const at = Math.min(entry.index, arr.length);
+      const asset = { ...entry.asset, isFavorite: true };
+      return { ...m, [entry.timeBucket]: [...arr.slice(0, at), asset, ...arr.slice(at)] };
+    });
+    setBuckets((bs) =>
+      bs.map((b) => (b.timeBucket === entry.timeBucket ? { ...b, count: b.count + 1 } : b)),
+    );
+  };
+
   if (updateAssetFavorite) {
     updateAssetFavorite.current = (id: string, isFavorite: boolean) => {
+      if (removeUnfavorited) {
+        if (isFavorite) restoreAsset(id);
+        else removeAsset(id);
+        return;
+      }
       setLoaded((prev) => {
         let changed = false;
         const next: Record<string, Asset[]> = {};
@@ -158,12 +209,21 @@ export const PhotoGrid = memo(function PhotoGrid({ loadBuckets, loadBucket, onOp
     onOpenRef.current(flatRef.current, (offsetRef.current[tb] ?? 0) + localIdx);
   }, []);
 
+  // A bucket whose assets have all been unfavorited away is dropped instead of
+  // rendering as an empty section; with nothing left the empty state shows.
+  // Keeping `loaded[tb]` (as []) is deliberate: it stops ensureBucket from
+  // refetching the bucket and gives a re-favorite somewhere to restore into.
+  const visibleBuckets = buckets.filter((b) => {
+    const arr = loaded[b.timeBucket];
+    return !arr || arr.length > 0;
+  });
+
   // flat list of everything loaded, for fullscreen traversal. Stored in refs so
   // the stable handleOpen sees current values; only array refs are copied here,
   // no vnode work, so this stays cheap.
   const flat: Asset[] = [];
   const offsetOf: Record<string, number> = {};
-  for (const b of buckets) {
+  for (const b of visibleBuckets) {
     offsetOf[b.timeBucket] = flat.length;
     const arr = loaded[b.timeBucket];
     if (arr) for (const a of arr) flat.push(a);
@@ -172,7 +232,7 @@ export const PhotoGrid = memo(function PhotoGrid({ loadBuckets, loadBucket, onOp
   offsetRef.current = offsetOf;
 
   if (error) return <div class="msg error">{error}</div>;
-  if (!buckets.length) {
+  if (!visibleBuckets.length) {
     return fetched ? (
       <EmptyState title={emptyLabel ?? t('grid.emptyDefault')} hint={emptyHint} />
     ) : (
@@ -192,7 +252,7 @@ export const PhotoGrid = memo(function PhotoGrid({ loadBuckets, loadBucket, onOp
         if (!(e.target as HTMLElement).closest('[data-focusable]')) e.preventDefault();
       }}
     >
-      {buckets.map((b) => (
+      {visibleBuckets.map((b) => (
         <BucketSection
           key={b.timeBucket}
           bucket={b}

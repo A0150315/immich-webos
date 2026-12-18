@@ -20,9 +20,10 @@ import { useI18n, formatDate } from '../i18n';
 interface Props {
   assets: Asset[];
   index: number;
-  // reports the index being viewed at close time so the grid can restore focus
-  // to that exact photo (the user may have paged left/right while in here).
-  onClose: (index: number) => void;
+  // reports the photo being viewed at close time (id + index) so the grid can
+  // restore focus to it, or to the nearest surviving tile when it's gone (the
+  // user may have paged left/right, or unfavorited it out of Favorites).
+  onClose: (assetId: string | undefined, index: number) => void;
   // called when within 5 of the last loaded asset, so the grid can prefetch the next bucket
   onNearEnd?: () => void;
   onAssetDeleted?: (id: string) => void;
@@ -66,9 +67,25 @@ function clampPan(x: number, y: number, z: number): { x: number; y: number } {
 export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAssetDeleted, onAssetFavoriteChange }: Props) {
   const { t } = useI18n();
   const [deletedIds, setDeletedIds] = useState<Set<string>>(() => new Set());
-  const assets = assetsProp.filter((a) => !deletedIds.has(a.id));
   const allowDelete = getAllowDelete();
-  const [i, setI] = useState(index);
+  // The cursor is the id of the photo on screen, not an index: the grid
+  // underneath drops and restores assets (an unfavorite in Favorites removes it
+  // there), and the photo on screen must not move with the list.
+  const [curId, setCurId] = useState<string | undefined>(assetsProp[index]?.id);
+  const heldRef = useRef<Asset | undefined>(assetsProp[index]);
+  const heldIndexRef = useRef(index);
+  const visible = assetsProp.filter((a) => !deletedIds.has(a.id));
+  // Immich's viewer keeps its own cursor, so an asset the timeline no longer
+  // holds stays on screen — a misclicked unfavorite can be undone right here.
+  // Hold it at the spot it occupied until the user pages away from it.
+  let assets = visible;
+  let i = visible.findIndex((a) => a.id === curId);
+  const held = heldRef.current;
+  if (i < 0 && held && held.id === curId && !deletedIds.has(held.id)) {
+    i = Math.min(heldIndexRef.current, visible.length);
+    assets = [...visible.slice(0, i), held, ...visible.slice(i)];
+  }
+  if (i < 0) i = Math.min(heldIndexRef.current, Math.max(0, assets.length - 1));
   const assetsRef = useRef(assets);
   assetsRef.current = assets;
   const iRef = useRef(i);
@@ -143,6 +160,10 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
   const panDragRef = useRef({ on: false, x: 0, y: 0 });
 
   const asset = assets[i];
+  if (asset) {
+    heldRef.current = asset;
+    heldIndexRef.current = i;
+  }
   const isVideo = !!asset?.isVideo;
   // A still that carries a paired motion clip is a Live Photo.
   const livePhotoId = asset && !isVideo ? asset.livePhotoVideoId ?? null : null;
@@ -318,7 +339,7 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
     setFocusBar(false);
     focusBarRef.current = false;
     blurBar();
-    onClose(iRef.current);
+    onClose(assetsRef.current[iRef.current]?.id, iRef.current);
   }, [blurBar, onClose]);
 
   const requestDelete = useCallback(() => {
@@ -450,14 +471,17 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
     if (isVideo) setBuffering(true);
   }, [quality, isVideo]);
 
+  // Reads the list and cursor from refs so its identity stays stable — the
+  // key-handler effect below tears down and re-attaches whenever `go` changes.
   const go = useCallback(
     (delta: number) => {
-      const n = i + delta;
-      if (n < 0 || n >= assets.length) return;
+      const list = assetsRef.current;
+      const n = iRef.current + delta;
+      if (n < 0 || n >= list.length) return;
       dirRef.current = delta >= 0 ? 1 : -1;
-      setI(n);
+      setCurId(list[n].id);
     },
-    [i, assets.length],
+    [],
   );
 
   const updateProgress = useCallback(() => {
@@ -1048,7 +1072,7 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
               setDeleting(false);
               onAssetDeleted?.(target.id);
               if (assets.length <= 1) {
-                onClose(0);
+                onClose(target.id, 0);
                 return;
               }
               setDeletedIds((prev) => {
@@ -1056,9 +1080,10 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
                 next.add(target.id);
                 return next;
               });
-              if (i >= assets.length - 1) {
-                setI(Math.max(0, assets.length - 2));
-              }
+              // deleting the last photo leaves the cursor on nothing: step back
+              // to the one before it
+              const before = assets[Math.max(0, assets.length - 2)];
+              if (i >= assets.length - 1 && before) setCurId(before.id);
             } catch (e) {
               setDeleteTarget(null);
               setDeleting(false);
