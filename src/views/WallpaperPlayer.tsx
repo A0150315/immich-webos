@@ -17,6 +17,9 @@ import {
   getWallpaperFit,
   getWallpaperQuality,
   getAllowDelete,
+  WALLPAPER_BRIGHTNESS_LEVELS,
+  getWallpaperBrightness,
+  setWallpaperBrightness,
 } from '../settings';
 import { useI18n, formatDate, MessageKey } from '../i18n';
 
@@ -119,6 +122,7 @@ export function WallpaperPlayer({
   const wallpaperFit = useMemo(() => getWallpaperFit(), []);
   const wallpaperQuality = useMemo(() => getWallpaperQuality(), []);
   const allowDelete = useMemo(() => getAllowDelete(), []);
+  const [brightness, setBrightness] = useState(getWallpaperBrightness);
   const [iState, setIState] = useState(() => ({ key: queueKey, idx: 0 }));
   const i = iState.key === queueKey ? iState.idx : 0;
   const setI = useCallback(
@@ -174,7 +178,7 @@ export function WallpaperPlayer({
   // gates the genre popover so it only shows when the music control is focused
   const [musicFocus, setMusicFocus] = useState(false);
   // transient feedback pill, shown briefly on play/pause, favorite, or delete
-  const [pill, setPill] = useState<{ kind: 'paused' | 'playing' | 'trash' | 'favorite' | 'unfavorite' | 'error'; text: string } | null>(null);
+  const [pill, setPill] = useState<{ kind: 'paused' | 'playing' | 'trash' | 'favorite' | 'unfavorite' | 'error' | 'brightness'; text: string } | null>(null);
   const pillTimer = useRef<number | undefined>(undefined);
   const [favoriteOverrides, setFavoriteOverrides] = useState<Record<string, boolean>>({});
   const favoriteOverridesRef = useRef(favoriteOverrides);
@@ -998,11 +1002,23 @@ export function WallpaperPlayer({
     hideOverlay();
   }, [hideOverlay]);
 
-  const flashPill = useCallback((kind: 'paused' | 'playing' | 'trash' | 'favorite' | 'unfavorite' | 'error', text: string) => {
+  const flashPill = useCallback((kind: 'paused' | 'playing' | 'trash' | 'favorite' | 'unfavorite' | 'error' | 'brightness', text: string) => {
     setPill({ kind, text });
     window.clearTimeout(pillTimer.current);
     pillTimer.current = window.setTimeout(() => setPill(null), 1500);
   }, []);
+
+  // Step 100 -> 75 -> 50 -> 30 -> 100 and persist, so the next session opens dimmed.
+  const cycleBrightness = useCallback(() => {
+    const next =
+      WALLPAPER_BRIGHTNESS_LEVELS[
+        (WALLPAPER_BRIGHTNESS_LEVELS.indexOf(brightness) + 1) % WALLPAPER_BRIGHTNESS_LEVELS.length
+      ];
+    setWallpaperBrightness(next);
+    setBrightness(next);
+    flashPill('brightness', t('player.brightness', { level: next }));
+    poke();
+  }, [brightness, flashPill, poke, t]);
 
   const toggleFavorite = useCallback(async () => {
     const target = assetsRef.current[iRef.current];
@@ -1277,7 +1293,9 @@ export function WallpaperPlayer({
             ? 'favorite'
             : pill?.kind === 'error'
               ? 'info'
-              : 'trash';
+              : pill?.kind === 'brightness'
+                ? 'brightness'
+                : 'trash';
   // spinner: current video still decoding, a manual d-pad nav waiting on its
   // target frame to load, or a shuffle batch fetch in flight
   const buffering = (!!asset.isVideo && !(cur?.decoded)) || navPending || !!shuffleBusy;
@@ -1346,6 +1364,12 @@ export function WallpaperPlayer({
           />
         );
       })}
+
+      {/* OLED-safe dimmer: a plain black layer, never a CSS brightness filter (a
+          filter on the <video> breaks webOS's hardware hole-punch plane). Keep it
+          after both frames in the DOM — at z 2 it only beats the outgoing layer
+          by tree order. */}
+      <div class="wp-dimmer" style={{ opacity: (100 - brightness) / 100 }} />
 
       {buffering && (
         <div class="wp-player-spin">
@@ -1432,6 +1456,15 @@ export function WallpaperPlayer({
             title={t('player.shuffle')}
           >
             <Icon name="shuffle" size={22} />
+          </button>
+          <button
+            class={'wp-icon-btn wp-brightness' + (brightness < 100 ? ' active' : '')}
+            onClick={cycleBrightness}
+            title={t('player.brightnessLabel')}
+            aria-label={t('player.brightnessLabel')}
+          >
+            <Icon name="brightness" size={22} />
+            <span class="wp-brightness-pct">{brightness}%</span>
           </button>
           {isOwner && (
             <>

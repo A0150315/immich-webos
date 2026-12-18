@@ -134,6 +134,8 @@ export const zhCN: Record<MessageKey, string> = {
   'player.favoriteForbidden': '无法收藏共享照片或无操作权限',
   'player.favoriteOwnerOnly': '这是共享伙伴的照片，仅所有者可收藏',
   'player.favoriteError': '更新收藏失败',
+  'player.brightness': '亮度 {level}%',
+  'player.brightnessLabel': '壁纸亮度',
 
   'trash.title': '移至回收站？',
   'trash.message': '可在 30 天内从 Immich 回收站恢复。',
@@ -179,6 +181,8 @@ export const zhCN: Record<MessageKey, string> = {
   'settings.fitCover': '铺满屏幕',
   'settings.slideshowQuality': '壁纸图片画质',
   'settings.slideshowQualityHint': '优先原图（HEIC/RAW 自动回退），或使用快速预览图',
+  'settings.wallpaperBrightness': '壁纸亮度',
+  'settings.wallpaperBrightnessHint': '调暗壁纸可降低 OLED 功耗，并让照片呈现画框质感',
   'settings.videoQuality': '视频播放画质',
   'settings.videoQualityHint': '全屏播放视频时的默认清晰度',
   'settings.livePlay': '实况照片自动播放',

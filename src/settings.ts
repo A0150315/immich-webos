@@ -13,10 +13,14 @@ const ALLOW_DELETE_KEY = 'immich.allowDelete';
 const WALLPAPER_INTERVAL_KEY = 'immich.wallpaperIntervalMs';
 const WALLPAPER_FIT_KEY = 'immich.wallpaperFit';
 const WALLPAPER_QUALITY_KEY = 'immich.wallpaperQuality';
+const WALLPAPER_BRIGHTNESS_KEY = 'immich.wallpaperBrightness';
 
 export type VideoQuality = 'transcoded' | 'original';
 export type WallpaperFit = 'contain' | 'cover';
 export type WallpaperQuality = 'preview' | 'original';
+
+export const WALLPAPER_BRIGHTNESS_LEVELS = [100, 75, 50, 30] as const;
+export type WallpaperBrightness = (typeof WALLPAPER_BRIGHTNESS_LEVELS)[number];
 
 export const WALLPAPER_INTERVALS: ReadonlyArray<{ labelKey: MessageKey; ms: number }> = [
   { labelKey: 'interval.5s', ms: 5000 },
@@ -155,4 +159,16 @@ export function getWallpaperQuality(): WallpaperQuality {
 export function setWallpaperQuality(q: WallpaperQuality): void {
   if (q === 'preview') localStorage.setItem(WALLPAPER_QUALITY_KEY, 'preview');
   else localStorage.removeItem(WALLPAPER_QUALITY_KEY);
+}
+
+// OLED-safe wallpaper dimming. 100 (untouched) is the default and is not
+// stored; a stored value that is not one of the four presets falls back to it.
+export function getWallpaperBrightness(): WallpaperBrightness {
+  const raw = localStorage.getItem(WALLPAPER_BRIGHTNESS_KEY);
+  return WALLPAPER_BRIGHTNESS_LEVELS.find((l) => String(l) === raw) ?? 100;
+}
+
+export function setWallpaperBrightness(level: WallpaperBrightness): void {
+  if (level === 100) localStorage.removeItem(WALLPAPER_BRIGHTNESS_KEY);
+  else localStorage.setItem(WALLPAPER_BRIGHTNESS_KEY, String(level));
 }

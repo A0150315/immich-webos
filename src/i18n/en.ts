@@ -132,6 +132,8 @@ export const en = {
   'player.favoriteForbidden': "Can't favorite (check permissions)",
   'player.favoriteOwnerOnly': 'Shared photo — only the owner can favorite',
   'player.favoriteError': "Couldn't update favorite",
+  'player.brightness': 'Brightness {level}%',
+  'player.brightnessLabel': 'Wallpaper brightness',
 
   'trash.title': 'Move to trash?',
   'trash.message': 'You can restore it from Immich Trash within 30 days.',
@@ -177,6 +179,8 @@ export const en = {
   'settings.fitCover': 'Cover',
   'settings.slideshowQuality': 'Slideshow Image Quality',
   'settings.slideshowQualityHint': 'Original with HEIC/RAW fallback, or fast preview JPEG',
+  'settings.wallpaperBrightness': 'Wallpaper Brightness',
+  'settings.wallpaperBrightnessHint': 'Dim the wallpaper to cut OLED power use and give photos a framed-print look',
   'settings.videoQuality': 'Video Stream Quality',
   'settings.videoQualityHint': 'Default stream for fullscreen video playback',
   'settings.livePlay': 'Live Photos Autoplay',

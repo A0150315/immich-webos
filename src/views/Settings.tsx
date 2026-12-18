@@ -17,6 +17,10 @@ import {
   getWallpaperQuality,
   setWallpaperQuality,
   WallpaperQuality,
+  getWallpaperBrightness,
+  setWallpaperBrightness,
+  WALLPAPER_BRIGHTNESS_LEVELS,
+  WallpaperBrightness,
   getVideoQuality,
   setVideoQuality,
   VideoQuality,
@@ -39,6 +43,7 @@ export function Settings({ onShowPartnersChanged }: Props) {
   const [intervalMs, setIntervalState] = useState(getWallpaperIntervalMs);
   const [fit, setFitState] = useState<WallpaperFit>(getWallpaperFit);
   const [wpQuality, setWpQualityState] = useState<WallpaperQuality>(getWallpaperQuality);
+  const [brightness, setBrightnessState] = useState<WallpaperBrightness>(getWallpaperBrightness);
   const [videoQuality, setVideoQualityState] = useState<VideoQuality>(getVideoQuality);
   const [livePlay, setLivePlayState] = useState(getLivePlay);
 
@@ -93,6 +98,11 @@ export function Settings({ onShowPartnersChanged }: Props) {
   const chooseWpQuality = (next: WallpaperQuality) => {
     setWallpaperQuality(next);
     setWpQualityState(next);
+  };
+
+  const chooseBrightness = (next: WallpaperBrightness) => {
+    setWallpaperBrightness(next);
+    setBrightnessState(next);
   };
 
   const chooseVideoQuality = (next: VideoQuality) => {
@@ -300,6 +310,25 @@ export function Settings({ onShowPartnersChanged }: Props) {
             >
               {t('quality.original')}
             </button>
+          </div>
+        </div>
+
+        <div class="st-row">
+          <div class="st-info">
+            <div class="st-label">{t('settings.wallpaperBrightness')}</div>
+            <div class="st-hint">{t('settings.wallpaperBrightnessHint')}</div>
+          </div>
+          <div class="st-opts">
+            {WALLPAPER_BRIGHTNESS_LEVELS.map((level) => (
+              <button
+                key={level}
+                data-focusable
+                class={'st-pill focusable' + (brightness === level ? ' active' : '')}
+                onClick={() => chooseBrightness(level)}
+              >
+                {level}%
+              </button>
+            ))}
           </div>
         </div>
 
