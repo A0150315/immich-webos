@@ -11,7 +11,15 @@
 // the cross-origin cookie auth path is unavailable. So we fetch them with the
 // Bearer header and turn the response into a blob: object URL (see media.ts).
 
-import { getServer, getAuthHeaders, getAuthQuery, getAuthKind, getUser } from '../auth/store';
+import {
+  getServer,
+  getAuthHeaders,
+  getAuthQuery,
+  getAuthKind,
+  getUser,
+  updateSessionUser,
+  type SessionUser,
+} from '../auth/store';
 import { getShowPartners, getHiddenPartnerIds } from '../settings';
 
 export interface LoginResponse {
@@ -161,6 +169,9 @@ export interface ApiKeyUser {
   userId: string;
   name: string;
   email: string;
+  avatarColor?: string;
+  profileImagePath?: string;
+  profileChangedAt?: string;
 }
 
 // Validate a personal API key and resolve the owning user. There's no "login"
@@ -178,8 +189,15 @@ export async function loginWithApiKey(
     const body = await res.text().catch(() => '');
     throw new ApiError(res.status, body || res.statusText);
   }
-  const u = (await res.json()) as { id: string; name: string; email: string };
-  return { userId: u.id, name: u.name, email: u.email };
+  const u = (await res.json()) as MyUser;
+  return {
+    userId: u.id,
+    name: u.name,
+    email: u.email,
+    avatarColor: u.avatarColor,
+    profileImagePath: u.profileImagePath,
+    profileChangedAt: u.profileChangedAt,
+  };
 }
 
 export async function logout(): Promise<void> {
@@ -200,6 +218,38 @@ export async function validateToken(): Promise<boolean> {
     return !!r.authStatus;
   } catch {
     return false;
+  }
+}
+
+export interface MyUser {
+  id: string;
+  name: string;
+  email: string;
+  avatarColor?: string;
+  profileImagePath?: string;
+  profileChangedAt?: string;
+}
+
+export async function getMyUser(): Promise<MyUser> {
+  return jsonReq<MyUser>('/users/me');
+}
+
+// Bring the active session, and the profile it was saved under, up to date
+// with /users/me. Sessions saved by older builds carry only id/name/email, so
+// without this their avatar stays a letter until the next sign-in. Resolves to
+// null when the server can't be reached.
+export async function refreshSessionUser(): Promise<SessionUser | null> {
+  try {
+    const me = await getMyUser();
+    return updateSessionUser({
+      name: me.name,
+      email: me.email,
+      avatarColor: me.avatarColor,
+      profileImagePath: me.profileImagePath,
+      profileChangedAt: me.profileChangedAt,
+    });
+  } catch {
+    return null;
   }
 }
 
@@ -429,8 +479,12 @@ async function getPartnerMap(): Promise<Map<string, Partner>> {
   return promise;
 }
 
-export function userProfileImageUrl(userId: string, profileChangedAt?: string): string {
-  const path = `${base()}/users/${encodeURIComponent(userId)}/profile-image`;
+export function userProfileImageUrl(
+  userId: string,
+  profileChangedAt?: string,
+  server = getServer(),
+): string {
+  const path = `${server}/api/users/${encodeURIComponent(userId)}/profile-image`;
   const q = qs({ updatedAt: profileChangedAt || undefined });
   return q ? `${path}?${q}` : path;
 }

@@ -5,7 +5,7 @@ import { validateToken } from '../api/client';
 import { useRemote } from '../nav/useRemote';
 import { Key } from '../nav/keys';
 import { Icon } from '../components/Icon';
-import { UserInitial } from '../components/UserInitial';
+import { UserAvatar } from '../components/UserInitial';
 import { useI18n } from '../i18n';
 
 interface Props {
@@ -104,7 +104,15 @@ export function AccountPill({
             onClick={() => pick(p)}
             aria-label={p.user.name || p.user.email}
           >
-            <UserInitial id={p.user.userId} name={p.user.name} email={p.user.email} />
+            <UserAvatar
+              id={p.user.userId}
+              name={p.user.name}
+              email={p.user.email}
+              avatarColor={p.user.avatarColor}
+              profileImagePath={p.user.profileImagePath}
+              profileChangedAt={p.user.profileChangedAt}
+              source={p}
+            />
           </button>
         ))}
         <button

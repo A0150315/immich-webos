@@ -5,6 +5,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { userProfileImageUrl } from '../api/client';
 import { loadBlobUrl, revoke } from '../api/media';
+import { authHeadersFor, type AuthKind } from '../auth/store';
 
 const AVATAR_COLORS = ['#4250af', '#b3261e', '#2e7d32', '#8e24aa', '#ef6c00', '#00838f'];
 
@@ -27,13 +28,13 @@ const avatarCache = new Map<string, string>();
 const avatarInflight = new Map<string, Promise<string>>();
 const avatarFailed = new Set<string>();
 
-function loadCachedAvatar(key: string, url: string): Promise<string> {
+function loadCachedAvatar(key: string, url: string, headers?: Record<string, string>): Promise<string> {
   const hit = avatarCache.get(key);
   if (hit) return Promise.resolve(hit);
   const pending = avatarInflight.get(key);
   if (pending) return pending;
 
-  const p = loadBlobUrl(url)
+  const p = loadBlobUrl(url, headers)
     .then((blobUrl) => {
       if (avatarCache.size >= MAX_AVATAR_CACHE) {
         const oldest = avatarCache.keys().next().value;
@@ -72,13 +73,9 @@ export function initialOf(name?: string, email?: string): string {
   return (name || email || '?').trim().charAt(0).toUpperCase() || '?';
 }
 
-export function UserInitial({ id, name, email }: { id: string; name?: string; email?: string }) {
-  return (
-    <span class="user-initial" style={{ background: colorFor(id) }} aria-hidden="true">
-      {initialOf(name, email)}
-    </span>
-  );
-}
+// A saved account's own credentials, for the account switcher: its picture
+// lives on its own server behind its own token, not the active session's.
+export type AvatarSource = { server: string; token: string; authKind: AuthKind };
 
 export interface UserAvatarProps {
   id: string;
@@ -87,6 +84,7 @@ export interface UserAvatarProps {
   avatarColor?: string;
   profileImagePath?: string;
   profileChangedAt?: string;
+  source?: AvatarSource;
   class?: string;
 }
 
@@ -97,10 +95,17 @@ export function UserAvatar({
   avatarColor,
   profileImagePath,
   profileChangedAt,
+  source,
   class: extraClass,
 }: UserAvatarProps) {
-  const hasProfileImage = !!profileImagePath;
-  const cacheKey = `${id}:${profileChangedAt ?? ''}`;
+  // '' = Immich says the user has no picture, so skip the request. undefined =
+  // a record saved before avatar metadata existed: worth one attempt, since a
+  // 404 just falls back to the letter.
+  const hasProfileImage = profileImagePath !== '';
+  const sourceServer = source?.server;
+  const sourceToken = source?.token;
+  const sourceAuthKind = source?.authKind;
+  const cacheKey = `${sourceServer ?? ''}:${id}:${profileChangedAt ?? ''}`;
   const [src, setSrc] = useState<string | null>(() =>
     hasProfileImage ? (avatarCache.get(cacheKey) ?? null) : null,
   );
@@ -123,7 +128,11 @@ export function UserAvatar({
     }
     setSrc(null);
     let alive = true;
-    loadCachedAvatar(cacheKey, userProfileImageUrl(id, profileChangedAt))
+    loadCachedAvatar(
+      cacheKey,
+      userProfileImageUrl(id, profileChangedAt, sourceServer),
+      sourceToken && sourceAuthKind ? authHeadersFor(sourceToken, sourceAuthKind) : undefined,
+    )
       .then((blobUrl) => {
         if (alive) setSrc(blobUrl);
       })
@@ -133,7 +142,7 @@ export function UserAvatar({
     return () => {
       alive = false;
     };
-  }, [cacheKey, hasProfileImage, id, profileChangedAt]);
+  }, [cacheKey, hasProfileImage, id, profileChangedAt, sourceServer, sourceToken, sourceAuthKind]);
 
   const { bg, fg } = avatarStyleFor(id, avatarColor);
   const showImage = hasProfileImage && !!src && !failed;

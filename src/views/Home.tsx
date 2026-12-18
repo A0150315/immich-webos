@@ -7,6 +7,7 @@ import {
   getAlbumBuckets,
   getAlbumBucket,
   logout,
+  refreshSessionUser,
   Album,
 } from '../api/client';
 import { clearSession, getUser } from '../auth/store';
@@ -74,7 +75,21 @@ export function Home({ onLogout }: { onLogout: () => void }) {
   const updateContentFavoriteRef = useRef<((id: string, isFavorite: boolean) => void) | null>(null);
   // Albums-list scroll + focus to restore when returning from an opened album.
   const albumsRestore = useRef<AlbumsRestore | null>(null);
-  const user = getUser();
+  const [user, setUser] = useState(getUser);
+  // A session saved before avatars were stored carries only id/name/email: pull
+  // the full record once so the sidebar shows the real profile picture and
+  // colour without needing a re-login.
+  useEffect(() => {
+    const current = getUser();
+    if (!current || current.avatarColor !== undefined) return;
+    let alive = true;
+    refreshSessionUser().then((u) => {
+      if (alive && u) setUser(u);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // Per-section sort direction, seeded from the persisted preference. Held in
   // state so flipping it re-renders: the view wrapper's key includes the active
@@ -447,8 +462,7 @@ export function Home({ onLogout }: { onLogout: () => void }) {
       <Sidebar
         open={sidebarOpen}
         active={route}
-        userName={user?.name}
-        userId={user?.userId}
+        user={user}
         onNavigate={navigate}
         onLogout={requestLogout}
         onSwitchAccount={openAccounts}

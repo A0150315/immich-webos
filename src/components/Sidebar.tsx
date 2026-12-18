@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'preact/hooks';
 import { Icon } from './Icon';
-import { UserInitial } from './UserInitial';
+import { UserAvatar } from './UserInitial';
+import type { SessionUser } from '../auth/store';
 import { IconName } from './icons';
 import { ImmichLogo } from './ImmichLogo';
 import { isWebOS, checkForUpdate } from '../api/localRelay';
@@ -29,8 +30,7 @@ const ITEMS: Item[] = [
 interface Props {
   open: boolean;
   active: Route;
-  userName?: string;
-  userId?: string;
+  user?: SessionUser | null;
   onNavigate: (r: Route) => void;
   onLogout: () => void;
   // user row: click/Enter opens the account pill, pointer hover previews it
@@ -58,8 +58,7 @@ type UpdateStatus = 'idle' | 'checking' | 'upToDate' | 'available' | 'error';
 export function Sidebar({
   open,
   active,
-  userName,
-  userId,
+  user,
   onNavigate,
   onLogout,
   onSwitchAccount,
@@ -171,8 +170,19 @@ export function Sidebar({
             onMouseEnter={(e) => onAccountsHover(e.currentTarget as HTMLElement)}
             onMouseLeave={onAccountsLeave}
           >
-            {userId ? <UserInitial id={userId} name={userName} /> : <Icon name="account" size={26} />}
-            <span class="rail-label">{userName || t('sidebar.account')}</span>
+            {user ? (
+              <UserAvatar
+                id={user.userId}
+                name={user.name}
+                email={user.email}
+                avatarColor={user.avatarColor}
+                profileImagePath={user.profileImagePath}
+                profileChangedAt={user.profileChangedAt}
+              />
+            ) : (
+              <Icon name="account" size={26} />
+            )}
+            <span class="rail-label">{user?.name || t('sidebar.account')}</span>
           </button>
           {isWebOS() && (
             <button

@@ -2534,6 +2534,14 @@ select {
   color: #fff;
   background: var(--surface-2);
 }
+/* A UserAvatar on a picker tile keeps the tile's vmin-sized circle (the generic
+   .user-initial is a fixed 34px, which would shrink the avatar and leave the
+   focus ring floating around it). */
+.picker-avatar.user-initial {
+  width: 16vmin;
+  height: 16vmin;
+  font-size: 7vmin;
+}
 .picker-avatar img {
   position: absolute;
   top: 0;
