@@ -87,13 +87,15 @@ interface Props {
   backRef: { current: (() => boolean) | null };
   // tell the shell a fullscreen overlay owns the keys (disables its remote nav)
   onFullscreen: (active: boolean) => void;
+  // open + focus the shell sidebar (d-pad Up from the tile shelf)
+  onOpenSidebar?: () => void;
 }
 
 // Wallpaper page: an Apple-TV-style browse surface. A full-bleed hero carousel
 // on top previews the focused collection; a shelf of collection tiles sits
 // below. Selecting a tile gathers that collection and launches the fullscreen
 // slideshow directly.
-export function Wallpaper({ backRef, onFullscreen }: Props) {
+export function Wallpaper({ backRef, onFullscreen, onOpenSidebar }: Props) {
   const { t, locale } = useI18n();
   // Fixed timeline sources first (with Memories inserted right after Random when
   // active memories exist for today), then one tile per album (loaded async).
@@ -367,9 +369,15 @@ export function Wallpaper({ backRef, onFullscreen }: Props) {
         e.preventDefault();
         e.stopPropagation();
         rotate(1);
+      } else if (e.keyCode === Key.Up && !preparing && !emptySource) {
+        // nothing sits above the shelf for spatial nav to reach, so Up reveals
+        // the sidebar instead of dead-ending on an edge press
+        e.preventDefault();
+        e.stopPropagation();
+        onOpenSidebar?.();
       }
     },
-    [rotate, player],
+    [rotate, player, preparing, emptySource, onOpenSidebar],
   );
 
   // Pull the next bucket(s) until one yields assets matching the filter. Returns
