@@ -1479,6 +1479,7 @@ select {
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
+  transition: box-shadow 0.08s ease, background 0.12s ease, border-color 0.12s ease;
 }
 .fs-btn > * + * {
   margin-left: 10px;
@@ -1487,11 +1488,17 @@ select {
   padding: 12px;
   border-radius: 50%;
 }
-.fs-btn:hover,
-.fs-btn:focus {
-  outline: none;
+.fs-btn:hover {
   border-color: var(--accent);
   background: rgba(60, 60, 70, 0.9);
+}
+.fs-btn:focus {
+  outline: none;
+  border-color: transparent;
+  background: rgba(60, 60, 70, 0.92);
+  box-shadow: 0 0 0 3px var(--focus);
+  position: relative;
+  z-index: 3;
 }
 /* Live button while its motion clip is playing. */
 .fs-btn.active {
@@ -2295,10 +2302,16 @@ select {
 .wp-player-pill.is-err svg {
   color: #f87171;
 }
-.fs-btn--danger:hover,
-.fs-btn--danger:focus {
+.fs-btn--danger:hover {
+  border-color: #f87171;
   background: rgba(239, 68, 68, 0.28);
   color: #fca5a5;
+}
+.fs-btn--danger:focus {
+  border-color: transparent;
+  background: rgba(239, 68, 68, 0.28);
+  color: #fca5a5;
+  box-shadow: 0 0 0 3px #f87171;
 }
 .wp-player-pill {
   display: inline-flex;
