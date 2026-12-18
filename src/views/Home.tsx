@@ -383,6 +383,17 @@ export function Home({ onLogout }: { onLogout: () => void }) {
           index={viewer.index}
           onClose={closeViewer}
           onNearEnd={handleNearEnd}
+          onAssetDeleted={(id) => {
+            setViewer((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    assets: prev.assets.filter((a) => a.id !== id),
+                    index: Math.min(prev.index, Math.max(0, prev.assets.length - 2)),
+                  }
+                : null,
+            );
+          }}
         />
       )}
 

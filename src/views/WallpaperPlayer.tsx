@@ -2,11 +2,12 @@ import { useEffect, useState, useRef, useCallback, useMemo } from 'preact/hooks'
 import { createPortal } from 'preact/compat';
 import { Asset } from '../api/assets';
 import { loadBlobUrl, revoke, appliesExifOrientation } from '../api/media';
-import { thumbnailUrl, videoStreamUrl, originalUrl, getAssetLocation, getAssetOrientation } from '../api/client';
+import { thumbnailUrl, videoStreamUrl, originalUrl, getAssetLocation, getAssetOrientation, trashAsset } from '../api/client';
 import { Key, isBack, dirFromKey } from '../nav/keys';
 import { fetchStations, Station } from '../api/radio';
 import { keepAwake } from '../api/screensaver';
 import { Icon } from '../components/Icon';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { aimAtFaces } from './faceCrop';
 
 interface Props {
@@ -23,6 +24,12 @@ interface Props {
   // called when the user toggles shuffle. The feed randomizes its remaining
   // bucket order so shuffle spans the whole library, not just the loaded page.
   onShuffleChange?: (on: boolean) => void;
+  onAssetDeleted?: (id: string) => void;
+}
+
+const NON_BROWSER_IMAGE_RE = /\.(heic|heif|dng|raw|cr2|cr3|nef|arw|raf|orf|rw2|tif|tiff)$/i;
+function needsPreviewOnly(a: Asset): boolean {
+  return !!a.originalFileName && NON_BROWSER_IMAGE_RE.test(a.originalFileName);
 }
 
 const HIDE_MS = 3000;
@@ -74,8 +81,14 @@ interface Frame {
 // only moves to an item whose media is loaded — never onto a black/unready
 // frame. Loops forever. Owns its own key listener; the shell disables its
 // remote handler while this is up.
-export function WallpaperPlayer({ assets: assetsProp, mode, onExit, onNearEnd, onShuffleChange }: Props) {
+export function WallpaperPlayer({ assets: assetsProp, mode, onExit, onNearEnd, onShuffleChange, onAssetDeleted }: Props) {
   const [i, setI] = useState(0);
+  const [deletedIds, setDeletedIds] = useState<Set<string>>(() => new Set());
+  const [deleteTarget, setDeleteTarget] = useState<Asset | null>(null);
+  const deleteTargetRef = useRef<Asset | null>(null);
+  deleteTargetRef.current = deleteTarget;
+  const wasPausedBeforeDeleteRef = useRef(false);
+  const [deleting, setDeleting] = useState(false);
   // Play order: `order` is a permutation of indices into assetsProp; `assets`
   // (used everywhere below) is the sequenced list the show walks. Sequential
   // by default (identity order); shuffle rebuilds it as a random permutation.
@@ -85,7 +98,10 @@ export function WallpaperPlayer({ assets: assetsProp, mode, onExit, onNearEnd, o
   const shuffleRef = useRef(false);
   shuffleRef.current = shuffle;
   const [order, setOrder] = useState<number[]>(() => assetsProp.map((_, k) => k));
-  const assets = useMemo(() => order.map((k) => assetsProp[k]).filter(Boolean), [order, assetsProp]);
+  const assets = useMemo(
+    () => order.map((k) => assetsProp[k]).filter((a): a is Asset => !!a && !deletedIds.has(a.id)),
+    [order, assetsProp, deletedIds],
+  );
   // Two persistent crossfade layers (A/B), long-lived DOM nodes that media
   // elements are reparented into (never recreated, so no re-decode). Showing a
   // frame drops it into the currently-hidden layer and flips `showA`; the new
@@ -112,9 +128,10 @@ export function WallpaperPlayer({ assets: assetsProp, mode, onExit, onNearEnd, o
   // true while d-pad focus sits on the music button or one of its genre pills;
   // gates the genre popover so it only shows when the music control is focused
   const [musicFocus, setMusicFocus] = useState(false);
-  // transient play/pause feedback pill, shown briefly on each toggle
-  const [pill, setPill] = useState<'none' | 'paused' | 'playing'>('none');
+  // transient feedback pill, shown briefly on play/pause or delete
+  const [pill, setPill] = useState<{ kind: 'paused' | 'playing' | 'trash' | 'error'; text: string } | null>(null);
   const pillTimer = useRef<number | undefined>(undefined);
+  const inFlight = useRef<Map<number, Promise<Cached | null>>>(new Map());
   // caption (place + date) committed together so a switch animates it ONCE.
   // Date is on the asset immediately but the place is reverse-geocoded async;
   // setting them separately re-keyed the caption twice (date now, place later)
@@ -233,6 +250,8 @@ export function WallpaperPlayer({ assets: assetsProp, mode, onExit, onNearEnd, o
     async (idx: number): Promise<Cached | null> => {
       const hit = cache.current.get(idx);
       if (hit) return hit;
+      const pending = inFlight.current.get(idx);
+      if (pending) return pending;
       const a = assets[idx];
       if (!a) return null;
 
@@ -268,51 +287,58 @@ export function WallpaperPlayer({ assets: assetsProp, mode, onExit, onNearEnd, o
         return e;
       }
 
-      try {
-        // On sets that don't auto-apply EXIF orientation (Chromium < 81, i.e.
-        // webOS 4.x), an original carrying an orientation tag paints rotated.
-        // Only those assets fall back to the preview, which Immich re-encodes
-        // upright — everything else keeps full original resolution. The lookup
-        // is free: /assets/{id} is already fetched and cached for the caption.
-        let bakeRotation = false;
-        if (!appliesExifOrientation) {
-          bakeRotation = await getAssetOrientation(a.id)
-            .then((o) => o !== 1)
-            .catch(() => false); // unreachable info: keep today's behaviour
-        }
-        const src = await loadBlobUrl(
-          bakeRotation ? thumbnailUrl(a.id, 'preview') : originalUrl(a.id),
-        );
-        // Build and fully DECODE the actual <img> element before caching, then
-        // reuse THAT element on screen (mounted via ref, like videos). A still
-        // is "loaded" only once its real element can paint instantly. Decoding a
-        // throwaway Image wasn't enough: the rendered element re-decoded async
-        // and the fade reached full opacity over a still-blank layer = black pop.
-        let img: HTMLImageElement;
+      const p = (async (): Promise<Cached | null> => {
         try {
-          img = await decodeStill(src);
-        } catch (decodeErr) {
-          revoke(src); // undecodable original (e.g. HEIC/RAW) — drop it, try preview
-          throw decodeErr;
-        }
-        await aimAtFaces(img, a.id); // aim the cover crop BEFORE the stage raster
-        await fitOnStage(img); // lay out + raster at full-screen before it's eligible
-        const e: Cached = { src, isVideo: false, blob: true, ready: true, decoded: true, img };
-        cache.current.set(idx, e);
-        return e;
-      } catch {
-        try {
-          const src = await loadBlobUrl(thumbnailUrl(a.id, 'preview'));
-          const img = await decodeStill(src); // preview is always a browser-decodable JPEG
-          await aimAtFaces(img, a.id);
-          await fitOnStage(img);
+          // On sets that don't auto-apply EXIF orientation (Chromium < 81, i.e.
+          // webOS 4.x), an original carrying an orientation tag paints rotated.
+          // Only those assets fall back to the preview, which Immich re-encodes
+          // upright — everything else keeps full original resolution. The lookup
+          // is free: /assets/{id} is already fetched and cached for the caption.
+          let bakeRotation = false;
+          if (!appliesExifOrientation) {
+            bakeRotation = await getAssetOrientation(a.id)
+              .then((o) => o !== 1)
+              .catch(() => false); // unreachable info: keep today's behaviour
+          }
+          const usePreview = bakeRotation || needsPreviewOnly(a);
+          const src = await loadBlobUrl(
+            usePreview ? thumbnailUrl(a.id, 'preview') : originalUrl(a.id),
+          );
+          // Build and fully DECODE the actual <img> element before caching, then
+          // reuse THAT element on screen (mounted via ref, like videos). A still
+          // is "loaded" only once its real element can paint instantly. Decoding a
+          // throwaway Image wasn't enough: the rendered element re-decoded async
+          // and the fade reached full opacity over a still-blank layer = black pop.
+          let img: HTMLImageElement;
+          try {
+            img = await decodeStill(src);
+          } catch (decodeErr) {
+            revoke(src); // undecodable original (e.g. HEIC/RAW) — drop it, try preview
+            throw decodeErr;
+          }
+          await aimAtFaces(img, a.id); // aim the cover crop BEFORE the stage raster
+          await fitOnStage(img); // lay out + raster at full-screen before it's eligible
           const e: Cached = { src, isVideo: false, blob: true, ready: true, decoded: true, img };
           cache.current.set(idx, e);
           return e;
         } catch {
-          return null;
+          try {
+            const src = await loadBlobUrl(thumbnailUrl(a.id, 'preview'));
+            const img = await decodeStill(src); // preview is always a browser-decodable JPEG
+            await aimAtFaces(img, a.id);
+            await fitOnStage(img);
+            const e: Cached = { src, isVideo: false, blob: true, ready: true, decoded: true, img };
+            cache.current.set(idx, e);
+            return e;
+          } catch {
+            return null;
+          }
         }
-      }
+      })().finally(() => {
+        inFlight.current.delete(idx);
+      });
+      inFlight.current.set(idx, p);
+      return p;
     },
     [assets, bump, fitOnStage, mode, playEl],
   );
@@ -366,6 +392,11 @@ export function WallpaperPlayer({ assets: assetsProp, mode, onExit, onNearEnd, o
         cache.current.delete(idx);
       }
     }
+    for (const idx of inFlight.current.keys()) {
+      if (idx < center - 2 || idx > center + WINDOW) {
+        inFlight.current.delete(idx);
+      }
+    }
   }, []);
 
   // drop every cached element (used when the play order is rebuilt — cache is
@@ -373,6 +404,7 @@ export function WallpaperPlayer({ assets: assetsProp, mode, onExit, onNearEnd, o
   const clearCache = useCallback(() => {
     for (const [, e] of cache.current) teardown(e);
     cache.current.clear();
+    inFlight.current.clear();
   }, []);
 
   // Keep `order` covering every asset. onNearEnd appends to the live list, so
@@ -730,11 +762,72 @@ export function WallpaperPlayer({ assets: assetsProp, mode, onExit, onNearEnd, o
     poke();
   }, [poke]);
 
-  const flashPill = useCallback((mode: 'paused' | 'playing') => {
-    setPill(mode);
+  const flashPill = useCallback((kind: 'paused' | 'playing' | 'trash' | 'error', text: string) => {
+    setPill({ kind, text });
     window.clearTimeout(pillTimer.current);
-    pillTimer.current = window.setTimeout(() => setPill('none'), 1400);
+    pillTimer.current = window.setTimeout(() => setPill(null), 1500);
   }, []);
+
+  const requestDelete = useCallback(() => {
+    if (deleteTargetRef.current) return;
+    const target = assets[iRef.current];
+    if (!target) return;
+    wasPausedBeforeDeleteRef.current = pausedRef.current;
+    setPaused(true);
+    setDeleteTarget(target);
+  }, [assets]);
+
+  const cancelDelete = useCallback(() => {
+    setDeleteTarget(null);
+    setPaused(wasPausedBeforeDeleteRef.current);
+    poke();
+  }, [poke]);
+
+  const confirmDelete = useCallback(async () => {
+    const target = deleteTargetRef.current;
+    if (!target || deleting) return;
+    setDeleting(true);
+    try {
+      await trashAsset(target.id);
+      const curIdx = iRef.current;
+      const nextCache = new Map<number, Cached>();
+      for (const [idx, entry] of cache.current) {
+        if (idx === curIdx) {
+          teardown(entry);
+        } else if (idx > curIdx) {
+          nextCache.set(idx - 1, entry);
+        } else {
+          nextCache.set(idx, entry);
+        }
+      }
+      cache.current = nextCache;
+      inFlight.current.clear();
+
+      setDeleteTarget(null);
+      setDeleting(false);
+      if (assets.length <= 1) {
+        onAssetDeleted?.(target.id);
+        onExit();
+        return;
+      }
+      setDeletedIds((prev) => {
+        const next = new Set(prev);
+        next.add(target.id);
+        return next;
+      });
+      if (curIdx >= assets.length - 1) {
+        setI(0);
+      }
+      setPaused(wasPausedBeforeDeleteRef.current);
+      flashPill('trash', 'Moved to trash');
+      onAssetDeleted?.(target.id);
+    } catch {
+      setDeleteTarget(null);
+      setDeleting(false);
+      setPaused(wasPausedBeforeDeleteRef.current);
+      flashPill('error', "Couldn't delete (check permissions)");
+    }
+  }, [assets.length, deleting, flashPill, onAssetDeleted, onExit]);
 
   // --- background music ---
   const loadGenre = useCallback(async (tag: string) => {
@@ -795,6 +888,7 @@ export function WallpaperPlayer({ assets: assetsProp, mode, onExit, onNearEnd, o
   // own key listener (the shell's remote handler is disabled while we're up)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (deleteTargetRef.current) return;
       const code = e.keyCode;
       poke();
       const dir = dirFromKey(code);
@@ -860,14 +954,17 @@ export function WallpaperPlayer({ assets: assetsProp, mode, onExit, onNearEnd, o
         e.preventDefault();
         setPaused((p) => {
           const next = !p;
-          flashPill(next ? 'paused' : 'playing');
+          flashPill(next ? 'paused' : 'playing', next ? 'Paused' : 'Playing');
           return next;
         });
+      } else if (code === Key.Red || code === Key.Delete) {
+        e.preventDefault();
+        requestDelete();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [advance, onExit, poke, flashPill, enterBar, leaveBar, focusBarBtn, focusGenreBtn, focusMusicBtn]);
+  }, [advance, onExit, poke, flashPill, enterBar, leaveBar, focusBarBtn, focusGenreBtn, focusMusicBtn, requestDelete]);
 
   if (!asset) return null;
 
@@ -949,10 +1046,13 @@ export function WallpaperPlayer({ assets: assetsProp, mode, onExit, onNearEnd, o
 
       <div class="wp-player-ui">
         <div class={'wp-player-top' + (focusBar ? ' bar-focus' : '')} ref={barRef}>
-          {pill !== 'none' && (
+          {pill && (
             <span class="wp-player-pill">
-              <Icon name={pill === 'paused' ? 'pause' : 'play'} size={22} />
-              {pill === 'paused' ? 'Paused' : 'Playing'}
+              <Icon
+                name={pill.kind === 'paused' ? 'pause' : pill.kind === 'playing' ? 'play' : 'trash'}
+                size={22}
+              />
+              {pill.text}
             </span>
           )}
           {mode === 'photos' && <div
@@ -1011,6 +1111,14 @@ export function WallpaperPlayer({ assets: assetsProp, mode, onExit, onNearEnd, o
           >
             <Icon name="shuffle" size={22} />
           </button>
+          <span class="wp-bar-sep" aria-hidden="true" />
+          <button
+            class="wp-icon-btn wp-icon-btn--danger"
+            onClick={() => { requestDelete(); }}
+            title="Move to trash"
+          >
+            <Icon name="trash" size={22} />
+          </button>
         </div>
         {mode === 'photos' && <audio
           ref={audioRef}
@@ -1026,6 +1134,18 @@ export function WallpaperPlayer({ assets: assetsProp, mode, onExit, onNearEnd, o
           }}
         />}
       </div>
+      {deleteTarget && (
+        <ConfirmDialog
+          title="Move to trash?"
+          message="You can restore it from Immich Trash within 30 days."
+          confirmLabel="Move to Trash"
+          cancelLabel="Cancel"
+          destructive
+          defaultFocus="cancel"
+          onConfirm={confirmDelete}
+          onCancel={cancelDelete}
+        />
+      )}
     </div>,
     document.body,
   );

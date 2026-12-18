@@ -2112,6 +2112,23 @@ select {
   outline: none;
   box-shadow: 0 0 0 3px var(--accent);
 }
+.wp-bar-sep {
+  width: 1px;
+  height: 22px;
+  background: rgba(255, 255, 255, 0.2);
+  margin: 0 2px;
+}
+.wp-icon-btn--danger:hover,
+.wp-icon-btn--danger:focus {
+  background: rgba(239, 68, 68, 0.25);
+  color: #fca5a5;
+  box-shadow: 0 0 0 3px #f87171;
+}
+.fs-btn--danger:hover,
+.fs-btn--danger:focus {
+  background: rgba(239, 68, 68, 0.28);
+  color: #fca5a5;
+}
 .wp-player-pill {
   display: inline-flex;
   align-items: center;

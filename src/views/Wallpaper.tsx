@@ -355,6 +355,9 @@ export function Wallpaper({ backRef, onFullscreen }: Props) {
           onExit={() => setPlayer(null)}
           onNearEnd={loadMore}
           onShuffleChange={onShuffleChange}
+          onAssetDeleted={(id) => {
+            setPlayer((prev) => (prev ? prev.filter((a) => a.id !== id) : null));
+          }}
         />
       )}
     </div>

@@ -2,9 +2,10 @@ import { useEffect, useLayoutEffect, useState, useRef, useCallback } from 'preac
 import { Asset } from '../api/assets';
 import { loadThumb } from '../api/media';
 import { getPreview, peekPreview, pinPreview, prefetchPreviews } from '../api/previewCache';
-import { videoStreamUrl, originalStreamUrl, getAssetLocation } from '../api/client';
+import { videoStreamUrl, originalStreamUrl, getAssetLocation, trashAsset } from '../api/client';
 import { Key, isBack, dirFromKey } from '../nav/keys';
 import { Icon } from '../components/Icon';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import {
   getLivePlay,
   setLivePlay,
@@ -21,6 +22,7 @@ interface Props {
   onClose: (index: number) => void;
   // called when within 5 of the last loaded asset, so the grid can prefetch the next bucket
   onNearEnd?: () => void;
+  onAssetDeleted?: (id: string) => void;
 }
 
 type Quality = 'transcoded' | 'original';
@@ -55,8 +57,14 @@ function clampPan(x: number, y: number, z: number): { x: number; y: number } {
 //
 // On-screen buttons are clickable with the LG magic-remote pointer; the d-pad
 // keeps fixed media semantics rather than moving focus between buttons.
-export function Fullscreen({ assets, index, onClose, onNearEnd }: Props) {
+export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAssetDeleted }: Props) {
+  const [deletedIds, setDeletedIds] = useState<Set<string>>(() => new Set());
+  const assets = assetsProp.filter((a) => !deletedIds.has(a.id));
   const [i, setI] = useState(index);
+  const [deleteTarget, setDeleteTarget] = useState<Asset | null>(null);
+  const deleteTargetRef = useRef<Asset | null>(null);
+  deleteTargetRef.current = deleteTarget;
+  const [deleting, setDeleting] = useState(false);
   const [imgSrc, setImgSrc] = useState<string | null>(null);
   const [imgReady, setImgReady] = useState(false);
   const [thumbSrc, setThumbSrc] = useState<string | null>(null);
@@ -424,12 +432,23 @@ export function Fullscreen({ assets, index, onClose, onNearEnd }: Props) {
   // ---- key handling: fixed media semantics ----
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (deleteTargetRef.current) return;
       const code = e.keyCode;
       poke(true);
 
       if (isBack(code)) {
         e.preventDefault();
         onClose(i);
+        return;
+      }
+
+      if ((code === Key.Red || code === Key.Delete) && zoomRef.current === 1) {
+        e.preventDefault();
+        const target = assets[i];
+        if (target) {
+          if (videoRef.current && !videoRef.current.paused) videoRef.current.pause();
+          setDeleteTarget(target);
+        }
         return;
       }
 
@@ -696,6 +715,21 @@ export function Fullscreen({ assets, index, onClose, onNearEnd }: Props) {
                 <span>{quality === 'original' ? 'Original' : 'Transcoded'}</span>
               </button>
             )}
+            {zoom === 1 && (
+              <button
+                class="fs-btn round fs-btn--danger"
+                onClick={() => {
+                  const target = assets[i];
+                  if (target) {
+                    if (videoRef.current && !videoRef.current.paused) videoRef.current.pause();
+                    setDeleteTarget(target);
+                  }
+                }}
+                title="Move to trash"
+              >
+                <Icon name="trash" size={24} />
+              </button>
+            )}
           </div>
         </div>
 
@@ -735,6 +769,43 @@ export function Fullscreen({ assets, index, onClose, onNearEnd }: Props) {
           </div>
         )}
       </div>
+      {deleteTarget && (
+        <ConfirmDialog
+          title="Move to trash?"
+          message="You can restore it from Immich Trash within 30 days."
+          confirmLabel="Move to Trash"
+          cancelLabel="Cancel"
+          destructive
+          defaultFocus="cancel"
+          onConfirm={async () => {
+            const target = deleteTargetRef.current;
+            if (!target || deleting) return;
+            setDeleting(true);
+            try {
+              await trashAsset(target.id);
+              setDeleteTarget(null);
+              setDeleting(false);
+              onAssetDeleted?.(target.id);
+              if (assets.length <= 1) {
+                onClose(0);
+                return;
+              }
+              setDeletedIds((prev) => {
+                const next = new Set(prev);
+                next.add(target.id);
+                return next;
+              });
+              if (i >= assets.length - 1) {
+                setI(Math.max(0, assets.length - 2));
+              }
+            } catch {
+              setDeleteTarget(null);
+              setDeleting(false);
+            }
+          }}
+          onCancel={() => setDeleteTarget(null)}
+        />
+      )}
     </div>
   );
 }

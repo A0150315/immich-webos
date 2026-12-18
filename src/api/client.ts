@@ -37,6 +37,7 @@ export interface BucketColumns {
   livePhotoVideoId: (string | null)[];
   fileCreatedAt: string[];
   thumbhash: (string | null)[];
+  originalFileName?: string[];
 }
 
 export interface Album {
@@ -379,6 +380,7 @@ interface AssetResponseDto {
   height?: number;
   livePhotoVideoId?: string | null;
   thumbhash?: string | null; // null when no thumbnail has been generated yet
+  originalFileName?: string;
   exifInfo?: { exifImageWidth?: number; exifImageHeight?: number };
 }
 
@@ -395,6 +397,7 @@ function mapAsset(a: AssetResponseDto): import('./assets').Asset {
     createdAt: a.fileCreatedAt || '',
     livePhotoVideoId: a.livePhotoVideoId ?? null,
     thumbhash: a.thumbhash ?? null,
+    originalFileName: a.originalFileName,
   };
 }
 
@@ -597,4 +600,23 @@ export function videoStreamUrl(id: string): string {
 export function originalStreamUrl(id: string): string {
   const q = qs(getAuthQuery());
   return `${base()}/assets/${id}/original?${q}`;
+}
+
+// Soft-delete an asset to Immich Trash (recoverable for 30 days).
+export async function trashAsset(id: string): Promise<void> {
+  const res = await fetch(base() + '/assets', {
+    method: 'DELETE',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders(),
+    },
+    body: JSON.stringify({ ids: [id], force: false }),
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    if (res.status === 403) {
+      throw new ApiError(res.status, body || 'Permission denied (asset.delete required)');
+    }
+    throw new ApiError(res.status, body || res.statusText);
+  }
 }
