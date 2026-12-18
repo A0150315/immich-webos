@@ -756,26 +756,78 @@ async function albumImages(albumId: string): Promise<Asset[]> {
 // Random candidate pool per collection. Timeline sources use a single
 // type-filtered metadata search (fast even for sparse types); album sources
 // sample the album's own images. Fetched once and cached per collection id.
-const poolCache = new Map<string, Promise<Asset[]>>();
+const poolCache = new Map<string, Promise<Asset[] | null>>();
 const deletedAssetIds = new Set<string>();
-function collectionPool(c: Collection): Promise<Asset[]> {
+
+// A pool that never settles (stalled connection) or that the server refuses
+// would leave that collection with no hero/cover previews for the whole
+// session, so the metadata search is bounded and falls back to the random
+// search endpoint. A fetch that still fails resolves to null and is NOT
+// cached, so the next fill (focus, remount) retries instead of staying blank.
+const POOL_SEARCH_TIMEOUT = 10000;
+
+function withinTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('pool search timed out')), ms);
+    p.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
+}
+
+// skip assets with no generated thumbnail — they 404 on the preview endpoint
+function poolCandidates(list: Asset[]): Asset[] {
+  const withThumb = list.filter((a) => a.thumbhash && !deletedAssetIds.has(a.id));
+  const imagesOnly = withThumb.filter((a) => a.isImage);
+  return imagesOnly.length > 0 ? imagesOnly : withThumb;
+}
+
+async function fetchPool(c: Collection): Promise<Asset[] | null> {
+  try {
+    let list: Asset[];
+    if (c.assets) {
+      list = c.assets;
+    } else if (c.albumId) {
+      list = await albumImages(c.albumId);
+    } else {
+      // null = the search itself failed or timed out
+      const searched = await withinTimeout(searchByType(c.type), POOL_SEARCH_TIMEOUT).then(
+        (items) => items,
+        () => null,
+      );
+      if (searched && poolCandidates(searched).length) {
+        list = searched;
+      } else {
+        const fallback = await searchRandom({ size: RANDOM_BATCH_SIZE, type: c.type }).then(
+          (items) => items,
+          () => null,
+        );
+        if (!fallback && !searched) return null; // both failed: retry on a later fill
+        list = fallback ?? searched ?? [];
+      }
+    }
+    const candidates = poolCandidates(list);
+    return pickRandom(candidates, candidates.length);
+  } catch {
+    return null;
+  }
+}
+
+function collectionPool(c: Collection): Promise<Asset[] | null> {
   let p = poolCache.get(c.id);
   if (!p) {
-    const source = c.assets
-      ? Promise.resolve(c.assets)
-      : c.albumId
-        ? albumImages(c.albumId)
-        : searchByType(c.type);
-    p = source
-      // skip assets with no generated thumbnail — they 404 on the preview endpoint
-      .then((list) => {
-        const withThumb = list.filter((a) => a.thumbhash && !deletedAssetIds.has(a.id));
-        const imagesOnly = withThumb.filter((a) => a.isImage);
-        const candidates = imagesOnly.length > 0 ? imagesOnly : withThumb;
-        return pickRandom(candidates, candidates.length);
-      })
-      .catch(() => []);
+    p = fetchPool(c);
     poolCache.set(c.id, p);
+    void p.then((pool) => {
+      if (!pool) poolCache.delete(c.id);
+    });
   }
   return p;
 }
@@ -804,7 +856,10 @@ async function fillHero(c: Collection, max: number): Promise<void> {
   if (st.loading || st.loaded.length >= max) return;
   st.loading = true;
   try {
-    if (!st.pool) st.pool = await collectionPool(c);
+    if (!st.pool) {
+      st.pool = await collectionPool(c);
+      if (!st.pool) return; // fetch failed — a later fill retries
+    }
     while (st.loaded.length < max && st.cursor < st.pool.length) {
       const a = st.pool[st.cursor++];
       try {
@@ -951,23 +1006,39 @@ function CollectionTile({
   onOpen: () => void;
 }) {
   const { t } = useI18n();
-  const [cover, setCover] = useState<string | null>(null);
   const [, force] = useState(0);
-  const [idx, setIdx] = useState(0);
-  const [layers, setLayers] = useState<{ a: string | null; b: string | null }>({ a: null, b: null });
-  const layersRef = useRef(layers);
-  layersRef.current = layers;
-  const [showA, setShowA] = useState(true);
+  // Tiles are keyed by slot, so an async list change (memories/albums arriving)
+  // hands a mounted tile a different collection. Every piece of per-collection
+  // state is keyed on collection.id, so a slot never keeps the previous
+  // collection's cover, rotation index or fade layer.
+  const [cover, setCover] = useState<{ id: string; url: string } | null>(null);
+  const coverUrl = cover && cover.id === collection.coverId ? cover.url : null;
+  const [idxState, setIdxState] = useState(() => ({ id: collection.id, idx: 0 }));
+  const idx = idxState.id === collection.id ? idxState.idx : 0;
+  const setIdx = useCallback(
+    (next: number | ((prev: number) => number)) => {
+      setIdxState((prev) => {
+        const cur = prev.id === collection.id ? prev.idx : 0;
+        return { id: collection.id, idx: typeof next === 'function' ? next(cur) : next };
+      });
+    },
+    [collection.id],
+  );
+  const [layers, setLayers] = useState<{ id: string; a: string | null; b: string | null; showA: boolean }>(
+    () => ({ id: collection.id, a: null, b: null, showA: true }),
+  );
+  const view = layers.id === collection.id ? layers : { id: collection.id, a: null, b: null, showA: true };
+  const layersRef = useRef(view);
+  layersRef.current = view;
   const showARef = useRef(true);
+  showARef.current = view.showA;
 
   useEffect(() => {
-    if (!collection.coverId) {
-      setCover(null);
-      return;
-    }
+    const coverId = collection.coverId;
+    if (!coverId) return;
     let alive = true;
-    loadThumb(collection.coverId)
-      .then((u) => { if (alive) setCover(u); })
+    loadThumb(coverId)
+      .then((u) => { if (alive) setCover({ id: coverId, url: u }); })
       .catch(() => {});
     return () => { alive = false; };
   }, [collection.coverId]);
@@ -989,28 +1060,23 @@ function CollectionTile({
     if (paused || !animateCover || collection.coverId || heroLoaded.length < 2) return;
     const t = window.setInterval(() => setIdx((n) => (n + 1) % heroLoaded.length), 6000);
     return () => window.clearInterval(t);
-  }, [paused, animateCover, collection.coverId, heroLoaded.length]);
+  }, [paused, animateCover, collection.coverId, heroLoaded.length, setIdx]);
 
   const curHeroUrl = !collection.coverId ? (heroLoaded[idx] ?? heroLoaded[0])?.url ?? null : null;
-  useEffect(() => {
-    if (collection.coverId) {
-      const empty = { a: null, b: null };
-      layersRef.current = empty;
-      setLayers(empty);
-      return;
-    }
+  // crossfade to the current preview by loading it into the hidden layer. A
+  // layout effect so the layers are settled in the same commit, before paint.
+  useLayoutEffect(() => {
     if (!curHeroUrl) return;
     const visible = showARef.current ? layersRef.current.a : layersRef.current.b;
     if (visible === curHeroUrl) return;
-    const toA = !showARef.current;
+    const toA = !showARef.current; // reveal via the currently-hidden layer
     const next = toA
-      ? { a: curHeroUrl, b: layersRef.current.b }
-      : { a: layersRef.current.a, b: curHeroUrl };
+      ? { id: collection.id, a: curHeroUrl, b: layersRef.current.b, showA: true }
+      : { id: collection.id, a: layersRef.current.a, b: curHeroUrl, showA: false };
     layersRef.current = next;
     showARef.current = toA;
     setLayers(next);
-    setShowA(toA);
-  }, [collection.coverId, curHeroUrl]);
+  }, [collection.id, curHeroUrl]);
 
   return (
     <button
@@ -1020,17 +1086,17 @@ function CollectionTile({
       onClick={onOpen}
     >
       {collection.coverId ? (
-        cover ? (
-          <img class="wp-tile-img" src={cover} />
+        coverUrl ? (
+          <img class="wp-tile-img" src={coverUrl} />
         ) : (
           <div class="wp-tile-generic">
             <Icon name={collection.icon} size={64} />
           </div>
         )
-      ) : layers.a || layers.b ? (
+      ) : view.a || view.b ? (
         <>
-          {layers.a && <img class={'wp-tile-img wp-tile-fade' + (showA ? ' on' : '')} src={layers.a} decoding="async" />}
-          {layers.b && <img class={'wp-tile-img wp-tile-fade' + (!showA ? ' on' : '')} src={layers.b} decoding="async" />}
+          {view.a && <img class={'wp-tile-img wp-tile-fade' + (view.showA ? ' on' : '')} src={view.a} decoding="async" />}
+          {view.b && <img class={'wp-tile-img wp-tile-fade' + (!view.showA ? ' on' : '')} src={view.b} decoding="async" />}
         </>
       ) : (
         <div class="wp-tile-generic">
