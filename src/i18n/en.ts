@@ -53,6 +53,7 @@ export const en = {
   'accounts.whosWatching': "Who's watching?",
   'accounts.addAccount': 'Add account',
   'accounts.serverLabel': 'Server:',
+  'accounts.serverUnreachable': 'Server unreachable — try again',
 
   // Home / Grid / Albums
   'home.overlayHiddenToast': 'Player overlay will be hidden',

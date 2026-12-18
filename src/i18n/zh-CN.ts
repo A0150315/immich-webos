@@ -55,6 +55,7 @@ export const zhCN: Record<MessageKey, string> = {
   'accounts.whosWatching': '选择账号',
   'accounts.addAccount': '添加账号',
   'accounts.serverLabel': '服务器：',
+  'accounts.serverUnreachable': '无法连接服务器，请稍后重试',
 
   // Home / Grid / Albums
   'home.overlayHiddenToast': '已隐藏播放控制浮层',
