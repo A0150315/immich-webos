@@ -12,7 +12,7 @@
 // Bearer header and turn the response into a blob: object URL (see media.ts).
 
 import { getServer, getAuthHeaders, getAuthQuery, getAuthKind, getUser } from '../auth/store';
-import { getShowPartners } from '../settings';
+import { getShowPartners, getHiddenPartnerIds } from '../settings';
 
 export interface LoginResponse {
   accessToken: string;
@@ -30,6 +30,7 @@ export interface TimeBucket {
 // /api/timeline/bucket returns columnar parallel arrays, not a list of objects.
 export interface BucketColumns {
   id: string[];
+  ownerId?: string[];
   ratio: number[];
   isImage: boolean[];
   isFavorite: boolean[];
@@ -293,9 +294,56 @@ async function resolveBucket(
   throw lastErr ?? new Error('bucket request failed');
 }
 
+// Build an owner filter reflecting local Partner Sharing preferences:
+// own userId is always allowed, disabled partner IDs are excluded.
+function makeOwnerFilter(): (ownerId?: string) => boolean {
+  const showPartners = getShowPartners();
+  const myUserId = getUser()?.userId;
+  if (!showPartners) {
+    return (ownerId) => !ownerId || !myUserId || ownerId === myUserId;
+  }
+  const hidden = new Set(getHiddenPartnerIds());
+  if (hidden.size === 0) return () => true;
+  return (ownerId) => !ownerId || (!!myUserId && ownerId === myUserId) || !hidden.has(ownerId);
+}
+
+// Immich's /api/timeline/bucket returns a parallel `ownerId` column, so we
+// filter out locally hidden partners' assets here.
+function filterBucketColumns(cols: BucketColumns): BucketColumns {
+  if (!getShowPartners()) return cols;
+  const hidden = new Set(getHiddenPartnerIds());
+  if (hidden.size === 0) return cols;
+  const myUserId = getUser()?.userId;
+  const allow = (ownerId?: string) =>
+    !ownerId || (!!myUserId && ownerId === myUserId) || !hidden.has(ownerId);
+
+  if (Array.isArray(cols)) {
+    return (cols as Array<{ ownerId?: string }>).filter((a) => allow(a.ownerId)) as unknown as BucketColumns;
+  }
+  const owners = cols.ownerId;
+  if (!owners || !Array.isArray(cols.id)) return cols;
+
+  const keep: number[] = [];
+  for (let i = 0; i < cols.id.length; i++) {
+    if (allow(owners[i])) keep.push(i);
+  }
+  if (keep.length === cols.id.length) return cols;
+
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(cols) as (keyof BucketColumns)[]) {
+    const col = cols[key];
+    out[key] = Array.isArray(col) ? keep.map((i) => col[i]) : col;
+  }
+  return out as unknown as BucketColumns;
+}
+
 // Default timeline query: own + partner-sharing ("Show in timeline") assets,
 // exclude trashed. Order defaults to newest first; callers pass the user's
 // saved per-section direction.
+// Server constraint: Immich's /api/timeline/buckets only accepts a single userId
+// or boolean withPartners (no userIds[] subset filter), so bucket counts still
+// reflect all inTimeline partners when withPartners=true; per-partner exclusion
+// happens on each fetched /api/timeline/bucket via filterBucketColumns().
 export async function getTimelineBuckets(order: Order = 'desc'): Promise<TimeBucket[]> {
   const q = qs({
     isTrashed: 'false',
@@ -310,7 +358,7 @@ export async function getBucket(
   order: Order = 'desc',
 ): Promise<BucketColumns> {
   const withPartners = getShowPartners() ? 'true' : undefined;
-  return resolveBucket(timeBucket, (key) => {
+  const cols = await resolveBucket(timeBucket, (key) => {
     const q = qs({
       timeBucket: key,
       isTrashed: 'false',
@@ -319,6 +367,7 @@ export async function getBucket(
     });
     return jsonReq<BucketColumns>('/timeline/bucket?' + q);
   });
+  return filterBucketColumns(cols);
 }
 
 // Note: Immich's TimelineService rejects `withPartners=true` whenever
@@ -341,6 +390,19 @@ export async function getFavoriteBucket(
     });
     return jsonReq<BucketColumns>('/timeline/bucket?' + q);
   });
+}
+
+// --- Partners ---
+
+export interface Partner {
+  id: string;
+  name: string;
+  email: string;
+  inTimeline?: boolean;
+}
+
+export async function getPartners(): Promise<Partner[]> {
+  return jsonReq<Partner[]>('/partners?direction=shared-with');
 }
 
 // --- Albums ---
@@ -432,12 +494,18 @@ export async function smartSearch(query: string): Promise<import('./assets').Ass
 // Structured search by metadata facets (personIds, city, …). POST /search/metadata.
 async function metadataSearch(
   body: Record<string, unknown>,
+  filterByPartnerPrefs = false,
 ): Promise<import('./assets').Asset[]> {
   const res = await jsonReq<{ assets: { items: AssetResponseDto[] } }>(
     '/search/metadata',
     { method: 'POST', body: JSON.stringify({ ...TIMELINE_ONLY, ...body }) },
   );
-  return res.assets.items.map(mapAsset);
+  let items = res.assets.items;
+  if (filterByPartnerPrefs) {
+    const allowOwner = makeOwnerFilter();
+    items = items.filter((a) => allowOwner(a.ownerId));
+  }
+  return items.map(mapAsset);
 }
 
 // Assets by type (IMAGE/VIDEO), newest first. One request, so sparse types
@@ -445,7 +513,7 @@ async function metadataSearch(
 export async function searchByType(
   type?: 'IMAGE' | 'VIDEO',
 ): Promise<import('./assets').Asset[]> {
-  return metadataSearch(type ? { type } : {});
+  return metadataSearch(type ? { type } : {}, true);
 }
 
 export interface SearchRandomOptions {
@@ -482,8 +550,7 @@ export async function searchRandom(
     if (a.livePhotoVideoId) motionIds.add(a.livePhotoVideoId);
   }
 
-  const showPartners = getShowPartners();
-  const myUserId = !showPartners && !opts.albumIds?.length ? getUser()?.userId : undefined;
+  const allowOwner = opts.albumIds?.length ? () => true : makeOwnerFilter();
 
   return items
     .filter(
@@ -491,7 +558,7 @@ export async function searchRandom(
         !a.isTrashed &&
         a.visibility !== 'hidden' &&
         a.visibility !== 'locked' &&
-        (!myUserId || !a.ownerId || a.ownerId === myUserId) &&
+        allowOwner(a.ownerId) &&
         (a.type === 'IMAGE' || a.type === 'VIDEO') &&
         !motionIds.has(a.id),
     )
@@ -575,6 +642,17 @@ interface AssetInfo {
   orientation: number;
 }
 
+const MAX_META_CACHE = 300;
+
+function setBounded<K, V>(map: Map<K, V>, key: K, val: V, max: number): void {
+  if (map.has(key)) map.delete(key);
+  else if (map.size >= max) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, val);
+}
+
 const infoCache = new Map<string, AssetInfo>();
 
 async function getAssetInfo(id: string): Promise<AssetInfo> {
@@ -595,7 +673,7 @@ async function getAssetInfo(id: string): Promise<AssetInfo> {
     // costs the shot.
     orientation: a.exifInfo?.orientation == null ? 1 : isNaN(raw) ? 0 : raw,
   };
-  infoCache.set(id, info);
+  setBounded(infoCache, id, info, MAX_META_CACHE);
   return info;
 }
 
@@ -646,7 +724,7 @@ export async function getAssetFaces(id: string): Promise<FaceBox[]> {
   } catch {
     /* no faces / endpoint unavailable — center crop */
   }
-  faceCache.set(id, boxes);
+  setBounded(faceCache, id, boxes, MAX_META_CACHE);
   return boxes;
 }
 

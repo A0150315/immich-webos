@@ -6,6 +6,7 @@ const VIDEO_QUALITY_KEY = 'immich.videoQuality';
 const SORT_KEY = 'immich.sort.';
 const OVERLAY_HIDDEN_KEY = 'immich.overlayHidden';
 const SHOW_PARTNERS_KEY = 'immich.showPartners';
+const HIDDEN_PARTNERS_KEY = 'immich.hiddenPartners';
 const ALLOW_DELETE_KEY = 'immich.allowDelete';
 const WALLPAPER_INTERVAL_KEY = 'immich.wallpaperIntervalMs';
 const WALLPAPER_FIT_KEY = 'immich.wallpaperFit';
@@ -86,6 +87,34 @@ export function getShowPartners(): boolean {
 export function setShowPartners(on: boolean): void {
   if (on) localStorage.removeItem(SHOW_PARTNERS_KEY);
   else localStorage.setItem(SHOW_PARTNERS_KEY, '0');
+}
+
+// Per-partner visibility overrides (stored locally so server/mobile partner
+// settings are untouched). Default empty => all timeline-enabled partners show.
+export function getHiddenPartnerIds(): string[] {
+  try {
+    const raw = localStorage.getItem(HIDDEN_PARTNERS_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function setHiddenPartnerIds(ids: string[]): void {
+  const unique = Array.from(new Set(ids));
+  if (unique.length === 0) localStorage.removeItem(HIDDEN_PARTNERS_KEY);
+  else localStorage.setItem(HIDDEN_PARTNERS_KEY, JSON.stringify(unique));
+}
+
+export function setPartnerVisible(id: string, visible: boolean): void {
+  const current = getHiddenPartnerIds();
+  if (visible) {
+    setHiddenPartnerIds(current.filter((x) => x !== id));
+  } else if (!current.includes(id)) {
+    setHiddenPartnerIds([...current, id]);
+  }
 }
 
 // Whether remote-control Move to Trash is enabled in Fullscreen and WallpaperPlayer.

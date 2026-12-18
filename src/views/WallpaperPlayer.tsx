@@ -56,9 +56,19 @@ const GENRES = [
   { label: 'Jazz', tag: 'jazz' },
   { label: 'Classical', tag: 'classical' },
 ];
-const WINDOW = 3; // stills prefetched ahead at original quality (TV bandwidth/RAM)
+const WINDOW = 2; // stills prefetched ahead at original quality (TV bandwidth/RAM)
+const MAX_GEO_CACHE = 300;
 const VIDEO_STALL_MS = 8000; // skip a video that hasn't produced a frame by now
 const PREBUFFER_S = 5; // seconds of the NEXT video to pre-download
+
+function setBounded<K, V>(map: Map<K, V>, key: K, val: V, max: number): void {
+  if (map.has(key)) map.delete(key);
+  else if (map.size >= max) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, val);
+}
 
 interface Cached {
   src: string;
@@ -466,17 +476,16 @@ export function WallpaperPlayer({
     el.load();
   }, []);
 
-  // Drop cached items outside the [i-2, i+WINDOW] window. Two behind (not one)
-  // so a couple of Left presses land instantly instead of re-fetching originals.
+  // Drop cached items outside the [i-1, i+WINDOW] window (1 behind, current, 2 ahead).
   const evict = useCallback((center: number) => {
     for (const [idx, e] of cache.current) {
-      if (idx < center - 2 || idx > center + WINDOW) {
+      if (idx < center - 1 || idx > center + WINDOW) {
         teardown(e);
         cache.current.delete(idx);
       }
     }
     for (const idx of inFlight.current.keys()) {
-      if (idx < center - 2 || idx > center + WINDOW) {
+      if (idx < center - 1 || idx > center + WINDOW) {
         inFlight.current.delete(idx);
       }
     }
@@ -623,9 +632,16 @@ export function WallpaperPlayer({
       .then((r) => {
         const parts = [r.city, r.state, r.country].filter(Boolean) as string[];
         const deduped = parts.filter((p, k) => p !== parts[k - 1]);
-        geoCache.current.set(a.id, { loc: deduped.length ? deduped.join(', ') : null, date });
+        setBounded(
+          geoCache.current,
+          a.id,
+          { loc: deduped.length ? deduped.join(', ') : null, date },
+          MAX_GEO_CACHE,
+        );
       })
-      .catch(() => { geoCache.current.set(a.id, { loc: null, date }); });
+      .catch(() => {
+        setBounded(geoCache.current, a.id, { loc: null, date }, MAX_GEO_CACHE);
+      });
   }, []);
 
   // load + show the current asset, prefetch ahead, evict the rest
@@ -636,13 +652,39 @@ export function WallpaperPlayer({
     let stallTimer: number | undefined;
     window.clearTimeout(advanceTimer.current);
 
+    // Prefetch upcoming items sequentially ONLY AFTER the current item resolves
+    // so lookahead never steals bandwidth or decode CPU from the active frame.
+    const prefetchAhead = async () => {
+      let vids = 0;
+      for (let k = i + 1; k <= i + WINDOW && k < assets.length; k++) {
+        if (!alive) return;
+        void prefetchGeoFor(assets[k]);
+        if (assets[k].isVideo) {
+          if (vids < 1) {
+            const idx = k;
+            vids++;
+            const ve = await loadInto(idx);
+            if (!alive) return;
+            if (ve?.el) capPrebuffer(idx, ve); // ~5s prebuffer
+          }
+        } else {
+          await loadInto(k);
+        }
+      }
+    };
+
     loadInto(i)
       .then((e) => {
         if (!alive) return;
-        if (!e) return scheduleNext(500); // unloadable still — skip quickly
+        if (!e) {
+          scheduleNext(500); // unloadable still — skip quickly
+          void prefetchAhead();
+          return;
+        }
         if (!e.isVideo) {
           showFrame({ key, asset, src: e.src, img: e.img });
           scheduleNext(intervalRef.current); // stills auto-advance on a timer
+          void prefetchAhead();
           return;
         }
         // Video: promote to full buffering now that it's current, and only
@@ -683,24 +725,14 @@ export function WallpaperPlayer({
           if (t > lastT) { lastT = t; strikes = 0; return; }
           if (++strikes >= ticks) { window.clearInterval(stallTimer); scheduleNext(0); }
         }, 2000);
+        void prefetchAhead();
       })
-      .catch(() => alive && scheduleNext(500));
+      .catch(() => {
+        if (!alive) return;
+        scheduleNext(500);
+        void prefetchAhead();
+      });
 
-    // prefetch: all stills in the window, but only the NEXT video ahead (videos
-    // are heavy to buffer — one lookahead is enough to keep nav unblocked)
-    let vids = 0;
-    for (let k = i + 1; k <= i + WINDOW && k < assets.length; k++) {
-      void prefetchGeoFor(assets[k]);
-      if (assets[k].isVideo) {
-        if (vids < 1) {
-          const idx = k;
-          vids++;
-          void loadInto(idx).then((e) => { if (e?.el) capPrebuffer(idx, e); }); // ~5s prebuffer
-        }
-      } else {
-        void loadInto(k);
-      }
-    }
     evict(i);
     const nearEndThreshold = assets.length > 3 ? assets.length - 3 : assets.length - 1;
     if (onNearEnd && i >= nearEndThreshold) onNearEnd(asset.id);
@@ -764,7 +796,7 @@ export function WallpaperPlayer({
     const commit = () => {
       if (alive && resolved && delayed) {
         const result = { loc, date };
-        geoCache.current.set(shownAsset.id, result);
+        setBounded(geoCache.current, shownAsset.id, result, MAX_GEO_CACHE);
         setMeta(result);
       }
     };

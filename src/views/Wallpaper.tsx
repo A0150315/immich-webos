@@ -441,7 +441,7 @@ export function Wallpaper({ backRef, onFullscreen }: Props) {
 
   return (
     <div class="wp" ref={homeRef}>
-      <Hero collection={focused} />
+      <Hero collection={focused} paused={!!player} />
       <div class="wp-shelf">
         <h2 class="wp-shelf-title">Choose a source</h2>
         <div class="wp-tiles">
@@ -456,6 +456,8 @@ export function Wallpaper({ backRef, onFullscreen }: Props) {
                 key={r}
                 collection={c}
                 selected={isSel}
+                paused={!!player}
+                animateCover={!player && r >= n && r < n * 2}
                 onKeyDown={isSel ? onTileKey : undefined}
                 onOpen={() => openCollection(c)}
               />
@@ -619,7 +621,7 @@ async function primeHeroes(collections: Collection[]): Promise<void> {
 // framebuffers are decoded at once — the rest of the previews stay as cheap
 // compressed blobs. Rotating swaps the next preview into the hidden layer and
 // crossfades to it.
-function Hero({ collection }: { collection: Collection }) {
+function Hero({ collection, paused }: { collection: Collection; paused: boolean }) {
   const [, force] = useState(0);
   const [idx, setIdx] = useState(0);
   const st = heroState(collection.id);
@@ -648,10 +650,10 @@ function Hero({ collection }: { collection: Collection }) {
 
   // rotate only among ALREADY-loaded previews (advances to the next once it exists)
   useEffect(() => {
-    if (srcs.length < 2) return;
+    if (paused || srcs.length < 2) return;
     const t = window.setInterval(() => setIdx((n) => (n + 1) % srcs.length), 6000);
     return () => window.clearInterval(t);
-  }, [srcs.length]);
+  }, [paused, srcs.length]);
 
   // crossfade to the current preview by loading it into the hidden layer
   const curSrc = srcs[idx] ?? srcs[0] ?? null;
@@ -701,6 +703,8 @@ function Hero({ collection }: { collection: Collection }) {
 function CollectionTile({
   collection,
   selected,
+  paused,
+  animateCover,
   onKeyDown,
   onOpen,
 }: {
@@ -708,6 +712,8 @@ function CollectionTile({
   // the selected (left-slot) tile is the single focusable one and owns the
   // rotate keys; the rest are pointer-only.
   selected: boolean;
+  paused: boolean;
+  animateCover: boolean;
   onKeyDown?: (e: KeyboardEvent) => void;
   onOpen: () => void;
 }) {
@@ -744,10 +750,10 @@ function CollectionTile({
   const heroLoaded = collection.coverId ? [] : heroState(collection.id).loaded;
 
   useEffect(() => {
-    if (collection.coverId || heroLoaded.length < 2) return;
+    if (paused || !animateCover || collection.coverId || heroLoaded.length < 2) return;
     const t = window.setInterval(() => setIdx((n) => (n + 1) % heroLoaded.length), 6000);
     return () => window.clearInterval(t);
-  }, [collection.coverId, heroLoaded.length]);
+  }, [paused, animateCover, collection.coverId, heroLoaded.length]);
 
   const curHeroUrl = !collection.coverId ? (heroLoaded[idx] ?? heroLoaded[0])?.url ?? null : null;
   useEffect(() => {

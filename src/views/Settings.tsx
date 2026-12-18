@@ -1,7 +1,10 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
+import { getPartners, Partner } from '../api/client';
 import {
   getShowPartners,
   setShowPartners,
+  getHiddenPartnerIds,
+  setPartnerVisible,
   getAllowDelete,
   setAllowDelete,
   getWallpaperIntervalMs,
@@ -26,6 +29,9 @@ interface Props {
 
 export function Settings({ onShowPartnersChanged }: Props) {
   const [showPartners, setShowPartnersState] = useState(getShowPartners);
+  const [hiddenPartnerIds, setHiddenPartnerIdsState] = useState(getHiddenPartnerIds);
+  const [partners, setPartners] = useState<Partner[] | null>(null);
+  const [partnersError, setPartnersError] = useState(false);
   const [allowDelete, setAllowDeleteState] = useState(getAllowDelete);
   const [intervalMs, setIntervalState] = useState(getWallpaperIntervalMs);
   const [fit, setFitState] = useState<WallpaperFit>(getWallpaperFit);
@@ -33,12 +39,38 @@ export function Settings({ onShowPartnersChanged }: Props) {
   const [videoQuality, setVideoQualityState] = useState<VideoQuality>(getVideoQuality);
   const [livePlay, setLivePlayState] = useState(getLivePlay);
 
+  useEffect(() => {
+    if (!showPartners) return;
+    let alive = true;
+    setPartnersError(false);
+    getPartners()
+      .then((list) => {
+        if (alive) setPartners(list);
+      })
+      .catch(() => {
+        if (alive) setPartnersError(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [showPartners]);
+
   const chooseShowPartners = (next: boolean) => {
     if (next === showPartners) return;
     setShowPartners(next);
     setShowPartnersState(next);
     onShowPartnersChanged?.();
   };
+
+  const choosePartnerVisible = (partnerId: string, next: boolean) => {
+    const currentlyVisible = !hiddenPartnerIds.includes(partnerId);
+    if (next === currentlyVisible) return;
+    setPartnerVisible(partnerId, next);
+    setHiddenPartnerIdsState(getHiddenPartnerIds());
+    onShowPartnersChanged?.();
+  };
+
+  const timelinePartners = (partners ?? []).filter((p) => p.inTimeline !== false);
 
   const chooseAllowDelete = (next: boolean) => {
     setAllowDelete(next);
@@ -100,6 +132,49 @@ export function Settings({ onShowPartnersChanged }: Props) {
             </button>
           </div>
         </div>
+
+        {showPartners && (
+          partnersError ? (
+            <div class="st-note">Couldn't load partner sharing list.</div>
+          ) : partners === null ? (
+            <div class="st-note">Loading partners…</div>
+          ) : timelinePartners.length === 0 ? (
+            <div class="st-note">
+              {partners.length === 0
+                ? 'No partners are sharing photos with this account.'
+                : 'No partners have "Show in timeline" enabled in Immich.'}
+            </div>
+          ) : (
+            timelinePartners.map((p) => {
+              const enabled = !hiddenPartnerIds.includes(p.id);
+              const displayName = p.name || p.email;
+              return (
+                <div class="st-row st-subrow" key={p.id}>
+                  <div class="st-info">
+                    <div class="st-label">Show {displayName}'s photos</div>
+                    {p.email && p.email !== displayName && <div class="st-hint">{p.email}</div>}
+                  </div>
+                  <div class="st-opts">
+                    <button
+                      data-focusable
+                      class={'st-pill focusable' + (enabled ? ' active' : '')}
+                      onClick={() => choosePartnerVisible(p.id, true)}
+                    >
+                      On
+                    </button>
+                    <button
+                      data-focusable
+                      class={'st-pill focusable' + (!enabled ? ' active' : '')}
+                      onClick={() => choosePartnerVisible(p.id, false)}
+                    >
+                      Off
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )
+        )}
 
         <div class="st-row">
           <div class="st-info">

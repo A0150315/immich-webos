@@ -2429,6 +2429,22 @@ select {
 .st-row + .st-row {
   margin-top: 12px;
 }
+.st-subrow {
+  margin-left: 28px;
+}
+.st-note {
+  margin-top: 12px;
+  margin-left: 28px;
+  padding: 12px 20px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px dashed rgba(255, 255, 255, 0.08);
+  font-size: 15px;
+  color: var(--muted);
+}
+.st-note + .st-row {
+  margin-top: 12px;
+}
 .st-info {
   flex: 1;
   min-width: 0;
