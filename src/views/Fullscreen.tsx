@@ -1,3 +1,4 @@
+import type { RefObject } from 'preact';
 import { useEffect, useLayoutEffect, useState, useRef, useCallback } from 'preact/hooks';
 import { Asset } from '../api/assets';
 import { loadThumb } from '../api/media';
@@ -79,6 +80,7 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
   const [infoOpen, setInfoOpen] = useState(false);
   const infoOpenRef = useRef(false);
   infoOpenRef.current = infoOpen;
+  const infoCloseRef = useRef<HTMLButtonElement>(null);
   const [details, setDetails] = useState<AssetDetails | null>(null);
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Asset | null>(null);
@@ -235,6 +237,13 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
     if (barRef.current?.contains(document.activeElement)) {
       (document.activeElement as HTMLElement | null)?.blur();
     }
+  }, []);
+
+  const closeInfo = useCallback(() => {
+    if (infoCloseRef.current && document.activeElement === infoCloseRef.current) {
+      infoCloseRef.current.blur();
+    }
+    setInfoOpen(false);
   }, []);
 
   // ---- overlay auto-hide ----
@@ -592,7 +601,7 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
       if (isBack(code)) {
         e.preventDefault();
         if (infoOpenRef.current) {
-          setInfoOpen(false);
+          closeInfo();
           return;
         }
         if (focusBarRef.current) {
@@ -605,8 +614,12 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
 
       if (code === Key.Info || (code === 73 && !e.ctrlKey && !e.metaKey && !e.altKey)) {
         e.preventDefault();
-        if (!infoOpenRef.current && focusBarRef.current) leaveBar();
-        setInfoOpen((v) => !v);
+        if (infoOpenRef.current) {
+          closeInfo();
+        } else {
+          if (focusBarRef.current) leaveBar();
+          setInfoOpen(true);
+        }
         return;
       }
 
@@ -637,6 +650,7 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
         } else if (dir === 'down') {
           e.preventDefault();
           leaveBar();
+          if (infoOpenRef.current) infoCloseRef.current?.focus();
         } else if (code === Key.Enter) {
           e.preventDefault();
           const active = document.activeElement as HTMLElement | null;
@@ -649,7 +663,13 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
         return;
       }
 
-      if (dir === 'up' && zoomRef.current <= 1 && !infoOpenRef.current) {
+      if (infoOpenRef.current && code === Key.Enter) {
+        e.preventDefault();
+        closeInfo();
+        return;
+      }
+
+      if (dir === 'up' && zoomRef.current <= 1) {
         e.preventDefault();
         enterBar();
         return;
@@ -715,7 +735,7 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isVideo, paused, go, seek, togglePlay, poke, closeViewer, livePhotoId, toggleLivePlay, allowDelete, toggleFavorite, enterBar, leaveBar, focusBarBtn, requestDelete]);
+  }, [isVideo, paused, go, seek, togglePlay, poke, closeViewer, livePhotoId, toggleLivePlay, allowDelete, toggleFavorite, enterBar, leaveBar, focusBarBtn, requestDelete, closeInfo]);
 
   if (!asset) return null;
 
@@ -922,7 +942,8 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
               class={'fs-btn round' + (infoOpen ? ' active' : '')}
               onClick={() => {
                 if (focusBarRef.current) leaveBar();
-                setInfoOpen((v) => !v);
+                if (infoOpenRef.current) closeInfo();
+                else setInfoOpen(true);
               }}
               title={t('viewer.info')}
               aria-label={t('viewer.info')}
@@ -995,7 +1016,8 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
           loading={detailsLoading}
           fallbackLocation={location}
           isVideo={isVideo}
-          onClose={() => setInfoOpen(false)}
+          closeBtnRef={infoCloseRef}
+          onClose={closeInfo}
         />
       )}
       {toast && <div class="toast">{toast}</div>}
@@ -1034,7 +1056,10 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
               flashToast(t('player.deleteError'));
             }
           }}
-          onCancel={() => setDeleteTarget(null)}
+          onCancel={() => {
+            setDeleteTarget(null);
+            if (infoOpenRef.current) infoCloseRef.current?.focus();
+          }}
         />
       )}
     </div>
@@ -1071,6 +1096,7 @@ function InfoDrawer({
   loading,
   fallbackLocation,
   isVideo,
+  closeBtnRef,
   onClose,
 }: {
   asset: Asset;
@@ -1078,9 +1104,14 @@ function InfoDrawer({
   loading: boolean;
   fallbackLocation: string | null;
   isVideo: boolean;
+  closeBtnRef: RefObject<HTMLButtonElement>;
   onClose: () => void;
 }) {
   const { t } = useI18n();
+
+  useEffect(() => {
+    closeBtnRef.current?.focus();
+  }, []);
 
   const fileName = details?.fileName || asset.originalFileName || '';
   const dateIso = details?.dateTime || asset.createdAt;
@@ -1147,6 +1178,7 @@ function InfoDrawer({
           <span>{t('viewer.info')}</span>
         </div>
         <button
+          ref={closeBtnRef}
           class="fs-info-close"
           onClick={onClose}
           title={t('viewer.infoClose')}
