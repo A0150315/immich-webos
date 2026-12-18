@@ -119,6 +119,8 @@ export const en = {
   'player.playing': 'Playing',
   'player.movedToTrash': 'Moved to trash',
   'player.deleteError': "Couldn't delete (check permissions)",
+  'player.deleteFailed': "Couldn't delete",
+  'player.deleteOwnerOnly': 'Shared photo — only the owner can delete',
   'player.nextStation': 'Next station',
   'player.backgroundMusic': 'Background music',
   'player.shuffle': 'Shuffle',
@@ -127,7 +129,8 @@ export const en = {
   'player.removeFromFavorites': 'Remove from favorites',
   'player.addedToFavorites': 'Added to favorites',
   'player.removedFromFavorites': 'Removed from favorites',
-  'player.favoriteForbidden': "Can't favorite shared photo",
+  'player.favoriteForbidden': "Can't favorite (check permissions)",
+  'player.favoriteOwnerOnly': 'Shared photo — only the owner can favorite',
   'player.favoriteError': "Couldn't update favorite",
 
   'trash.title': 'Move to trash?',

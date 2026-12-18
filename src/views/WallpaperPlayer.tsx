@@ -2,7 +2,7 @@ import { useEffect, useState, useRef, useCallback, useMemo } from 'preact/hooks'
 import { createPortal } from 'preact/compat';
 import { Asset } from '../api/assets';
 import { loadBlobUrl, revoke, appliesExifOrientation } from '../api/media';
-import { thumbnailUrl, videoStreamUrl, originalUrl, getAssetLocation, getAssetOrientation, trashAsset, setAssetFavorite, ApiError } from '../api/client';
+import { thumbnailUrl, videoStreamUrl, originalUrl, getAssetLocation, getAssetOrientation, trashAsset, setAssetFavorite, isAssetOwner, isPermissionError, describeError } from '../api/client';
 import { Key, isBack, dirFromKey } from '../nav/keys';
 import { fetchStations, Station } from '../api/radio';
 import { keepAwake } from '../api/screensaver';
@@ -974,6 +974,10 @@ export function WallpaperPlayer({
   const toggleFavorite = useCallback(async () => {
     const target = assetsRef.current[iRef.current];
     if (!target || favInFlightRef.current.has(target.id)) return;
+    if (!isAssetOwner(target)) {
+      flashPill('error', t('player.favoriteOwnerOnly'));
+      return;
+    }
     const prev = favoriteOverridesRef.current[target.id] ?? !!target.isFavorite;
     const next = !prev;
     favInFlightRef.current.add(target.id);
@@ -988,10 +992,9 @@ export function WallpaperPlayer({
     } catch (e) {
       setFavoriteOverrides((m) => ({ ...m, [target.id]: prev }));
       onAssetFavoriteChange?.(target.id, prev);
-      const msg =
-        e instanceof ApiError && e.status === 403
-          ? t('player.favoriteForbidden')
-          : t('player.favoriteError');
+      const msg = isPermissionError(e)
+        ? t('player.favoriteForbidden')
+        : `${t('player.favoriteError')} (${describeError(e)})`;
       flashPill('error', msg);
     } finally {
       favInFlightRef.current.delete(target.id);
@@ -1000,12 +1003,16 @@ export function WallpaperPlayer({
 
   const requestDelete = useCallback(() => {
     if (!allowDelete || deleteTargetRef.current) return;
-    const target = assets[iRef.current];
+    const target = assetsRef.current[iRef.current];
     if (!target) return;
+    if (!isAssetOwner(target)) {
+      flashPill('error', t('player.deleteOwnerOnly'));
+      return;
+    }
     wasPausedBeforeDeleteRef.current = pausedRef.current;
     setPaused(true);
     setDeleteTarget(target);
-  }, [allowDelete, assets]);
+  }, [allowDelete, flashPill, t]);
 
   const cancelDelete = useCallback(() => {
     setDeleteTarget(null);
@@ -1052,11 +1059,16 @@ export function WallpaperPlayer({
       setPaused(wasPausedBeforeDeleteRef.current);
       flashPill('trash', t('player.movedToTrash'));
       onAssetDeleted?.(target.id);
-    } catch {
+    } catch (e) {
       setDeleteTarget(null);
       setDeleting(false);
       setPaused(wasPausedBeforeDeleteRef.current);
-      flashPill('error', t('player.deleteError'));
+      flashPill(
+        'error',
+        isPermissionError(e)
+          ? t('player.deleteError')
+          : `${t('player.deleteFailed')} (${describeError(e)})`,
+      );
     }
   }, [assets.length, commitI, deleting, flashPill, onAssetDeleted, onExit, t]);
 
@@ -1206,6 +1218,7 @@ export function WallpaperPlayer({
   if (!asset) return null;
 
   const cur = cache.current.get(i);
+  const isOwner = isAssetOwner(asset);
   const isCurFavorite = favoriteOverrides[asset.id] ?? !!asset.isFavorite;
   const pillIcon: IconName =
     pill?.kind === 'paused'
@@ -1363,26 +1376,30 @@ export function WallpaperPlayer({
           >
             <Icon name="shuffle" size={22} />
           </button>
-          <span class="wp-bar-sep" aria-hidden="true" />
-          <button
-            class={'wp-icon-btn wp-icon-btn--fav' + (isCurFavorite ? ' favorited' : '')}
-            onClick={() => {
-              void toggleFavorite();
-              poke();
-            }}
-            title={isCurFavorite ? t('player.removeFromFavorites') : t('player.addToFavorites')}
-            aria-label={isCurFavorite ? t('player.removeFromFavorites') : t('player.addToFavorites')}
-          >
-            <Icon name={isCurFavorite ? 'favoriteFilled' : 'favorite'} size={22} />
-          </button>
-          {allowDelete && (
-            <button
-              class="wp-icon-btn wp-icon-btn--danger"
-              onClick={() => { requestDelete(); }}
-              title={t('player.moveToTrash')}
-            >
-              <Icon name="trash" size={22} />
-            </button>
+          {isOwner && (
+            <>
+              <span class="wp-bar-sep" aria-hidden="true" />
+              <button
+                class={'wp-icon-btn wp-icon-btn--fav' + (isCurFavorite ? ' favorited' : '')}
+                onClick={() => {
+                  void toggleFavorite();
+                  poke();
+                }}
+                title={isCurFavorite ? t('player.removeFromFavorites') : t('player.addToFavorites')}
+                aria-label={isCurFavorite ? t('player.removeFromFavorites') : t('player.addToFavorites')}
+              >
+                <Icon name={isCurFavorite ? 'favoriteFilled' : 'favorite'} size={22} />
+              </button>
+              {allowDelete && (
+                <button
+                  class="wp-icon-btn wp-icon-btn--danger"
+                  onClick={() => { requestDelete(); }}
+                  title={t('player.moveToTrash')}
+                >
+                  <Icon name="trash" size={22} />
+                </button>
+              )}
+            </>
           )}
         </div>
         {mode === 'photos' && <audio

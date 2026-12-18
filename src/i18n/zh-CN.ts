@@ -121,6 +121,8 @@ export const zhCN: Record<MessageKey, string> = {
   'player.playing': '正在播放',
   'player.movedToTrash': '已移至回收站',
   'player.deleteError': '无法删除（请检查权限）',
+  'player.deleteFailed': '删除失败',
+  'player.deleteOwnerOnly': '这是共享伙伴的照片，仅所有者可删除',
   'player.nextStation': '下一电台',
   'player.backgroundMusic': '背景音乐',
   'player.shuffle': '随机播放',
@@ -130,6 +132,7 @@ export const zhCN: Record<MessageKey, string> = {
   'player.addedToFavorites': '已添加到收藏',
   'player.removedFromFavorites': '已取消收藏',
   'player.favoriteForbidden': '无法收藏共享照片或无操作权限',
+  'player.favoriteOwnerOnly': '这是共享伙伴的照片，仅所有者可收藏',
   'player.favoriteError': '更新收藏失败',
 
   'trash.title': '移至回收站？',

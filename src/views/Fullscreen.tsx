@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useState, useRef, useCallback } from 'preac
 import { Asset } from '../api/assets';
 import { loadThumb } from '../api/media';
 import { getPreview, peekPreview, pinPreview, prefetchPreviews } from '../api/previewCache';
-import { videoStreamUrl, originalStreamUrl, getAssetLocation, getAssetDetails, AssetDetails, trashAsset, setAssetFavorite, ApiError } from '../api/client';
+import { videoStreamUrl, originalStreamUrl, getAssetLocation, getAssetDetails, AssetDetails, trashAsset, setAssetFavorite, isAssetOwner, isPermissionError, describeError } from '../api/client';
 import { Key, isBack, dirFromKey } from '../nav/keys';
 import { Icon } from '../components/Icon';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -203,6 +203,10 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
   const toggleFavorite = useCallback(async () => {
     const target = assetsRef.current[iRef.current];
     if (!target || favInFlightRef.current.has(target.id)) return;
+    if (!isAssetOwner(target)) {
+      flashToast(t('player.favoriteOwnerOnly'));
+      return;
+    }
     const prev = favoriteOverridesRef.current[target.id] ?? !!target.isFavorite;
     const next = !prev;
     favInFlightRef.current.add(target.id);
@@ -215,9 +219,9 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
       setFavoriteOverrides((m) => ({ ...m, [target.id]: prev }));
       onAssetFavoriteChange?.(target.id, prev);
       flashToast(
-        e instanceof ApiError && e.status === 403
+        isPermissionError(e)
           ? t('player.favoriteForbidden')
-          : t('player.favoriteError'),
+          : `${t('player.favoriteError')} (${describeError(e)})`,
       );
     } finally {
       favInFlightRef.current.delete(target.id);
@@ -321,10 +325,14 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
     if (!allowDelete || deleteTargetRef.current) return;
     const target = assetsRef.current[iRef.current];
     if (!target) return;
+    if (!isAssetOwner(target)) {
+      flashToast(t('player.deleteOwnerOnly'));
+      return;
+    }
     if (focusBarRef.current) leaveBar();
     if (videoRef.current && !videoRef.current.paused) videoRef.current.pause();
     setDeleteTarget(target);
-  }, [allowDelete, leaveBar]);
+  }, [allowDelete, flashToast, leaveBar, t]);
 
   useEffect(() => {
     poke(true);
@@ -739,6 +747,7 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
 
   if (!asset) return null;
 
+  const isOwner = isAssetOwner(asset);
   const isCurFavorite = favoriteOverrides[asset.id] ?? !!asset.isFavorite;
 
   const videoSrc = quality === 'original' ? originalStreamUrl(asset.id) : videoStreamUrl(asset.id);
@@ -951,7 +960,7 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
             >
               <Icon name="info" size={24} />
             </button>
-            {zoom === 1 && (
+            {isOwner && zoom === 1 && (
               <button
                 class={'fs-btn round fs-btn--fav' + (isCurFavorite ? ' favorited' : '')}
                 onClick={() => void toggleFavorite()}
@@ -961,7 +970,7 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
                 <Icon name={isCurFavorite ? 'favoriteFilled' : 'favorite'} size={24} />
               </button>
             )}
-            {allowDelete && zoom === 1 && (
+            {allowDelete && isOwner && zoom === 1 && (
               <button
                 class="fs-btn round fs-btn--danger"
                 onClick={requestDelete}
@@ -1050,10 +1059,14 @@ export function Fullscreen({ assets: assetsProp, index, onClose, onNearEnd, onAs
               if (i >= assets.length - 1) {
                 setI(Math.max(0, assets.length - 2));
               }
-            } catch {
+            } catch (e) {
               setDeleteTarget(null);
               setDeleting(false);
-              flashToast(t('player.deleteError'));
+              flashToast(
+                isPermissionError(e)
+                  ? t('player.deleteError')
+                  : `${t('player.deleteFailed')} (${describeError(e)})`,
+              );
             }
           }}
           onCancel={() => {

@@ -497,6 +497,7 @@ function mapAsset(a: AssetResponseDto): import('./assets').Asset {
   const h = a.height || a.exifInfo?.exifImageHeight || 1;
   return {
     id: a.id,
+    ownerId: a.ownerId || undefined,
     isImage,
     isVideo: a.type === 'VIDEO',
     duration: a.duration,
@@ -953,40 +954,49 @@ export function originalStreamUrl(id: string): string {
   return `${base()}/assets/${id}/original?${q}`;
 }
 
-// Toggle favorite status on a single asset (PUT /api/assets/:id).
-export async function setAssetFavorite(id: string, isFavorite: boolean): Promise<void> {
-  const res = await fetch(`${base()}/assets/${encodeURIComponent(id)}`, {
-    method: 'PUT',
+export function isAssetOwner(asset?: { ownerId?: string } | null): boolean {
+  if (!asset?.ownerId) return true;
+  const myUserId = getUser()?.userId;
+  return !myUserId || asset.ownerId === myUserId;
+}
+
+export function isPermissionError(e: unknown): boolean {
+  if (!(e instanceof ApiError)) return false;
+  if (e.status === 403) return true;
+  // Immich's requireAccess throws BadRequestException (400) for non-owned assets
+  return e.status === 400 && /no asset\.(update|delete) access/i.test(e.message);
+}
+
+async function mutateAsset(
+  path: string,
+  method: 'PUT' | 'DELETE',
+  payload: unknown,
+  permission: 'asset.update' | 'asset.delete',
+): Promise<void> {
+  const res = await fetch(base() + path, {
+    method,
     headers: {
       'Content-Type': 'application/json',
       ...authHeaders(),
     },
-    body: JSON.stringify({ isFavorite }),
+    body: JSON.stringify(payload),
   });
   if (!res.ok) {
     const body = await res.text().catch(() => '');
-    if (res.status === 403) {
-      throw new ApiError(res.status, body || 'Permission denied (asset.update required)');
+    const permRe = permission === 'asset.update' ? /no asset\.update access/i : /no asset\.delete access/i;
+    if (res.status === 403 || (res.status === 400 && permRe.test(body))) {
+      throw new ApiError(res.status, body || `Permission denied (${permission} required)`);
     }
     throw new ApiError(res.status, body || res.statusText);
   }
 }
 
+// Toggle favorite status on a single asset (PUT /api/assets/:id).
+export function setAssetFavorite(id: string, isFavorite: boolean): Promise<void> {
+  return mutateAsset(`/assets/${encodeURIComponent(id)}`, 'PUT', { isFavorite }, 'asset.update');
+}
+
 // Soft-delete an asset to Immich Trash (recoverable for 30 days).
-export async function trashAsset(id: string): Promise<void> {
-  const res = await fetch(base() + '/assets', {
-    method: 'DELETE',
-    headers: {
-      'Content-Type': 'application/json',
-      ...authHeaders(),
-    },
-    body: JSON.stringify({ ids: [id], force: false }),
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    if (res.status === 403) {
-      throw new ApiError(res.status, body || 'Permission denied (asset.delete required)');
-    }
-    throw new ApiError(res.status, body || res.statusText);
-  }
+export function trashAsset(id: string): Promise<void> {
+  return mutateAsset('/assets', 'DELETE', { ids: [id], force: false }, 'asset.delete');
 }
